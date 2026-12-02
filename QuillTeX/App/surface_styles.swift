@@ -204,40 +204,9 @@ private struct QuillBranchLayout: Layout {
 
 }
 
-/// Blurred behind-window material for the workspace sidebar and launcher left
-/// column. The veil keeps the background as a soft tint; the material's own blur
-/// prevents the desktop text from becoming readable.
-struct SidebarBackdrop: View {
-    var opaque = false
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    var body: some View {
-        if opaque || reduceTransparency {
-            Palette.sidebarSurface
-        } else {
-            ZStack {
-                VisualEffectBackdrop()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Palette.sidebarVeil
-            }
-            .allowsHitTesting(false)
-        }
-    }
-}
-
-private struct VisualEffectBackdrop: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .sidebar
-        view.blendingMode = .behindWindow
-        view.state = .active
-        view.isEmphasized = false
-        return view
-    }
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {
-        view.material = .sidebar
-        view.blendingMode = .behindWindow
-        view.state = .active
-    }
+struct SidebarBackdrop: NSViewRepresentable {
+    func makeNSView(context: Context) -> WorkspaceBackdropView { WorkspaceBackdropView() }
+    func updateNSView(_ view: WorkspaceBackdropView, context: Context) {}
 }
 
 // MARK: - App-owned dialogs

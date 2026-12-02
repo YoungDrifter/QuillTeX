@@ -525,6 +525,18 @@ private enum LibraryDialogs {
 
 // MARK: - Shared document context menu
 
+struct SyncMenuButton: View {
+    let title: String
+    let store: ProjectStore
+    let scope: SyncScope
+    @ObservedObject private var sync = SyncController.shared
+
+    var body: some View {
+        Button(title) { store.sync(scope) }
+            .disabled(sync.isSyncing)
+    }
+}
+
 @MainActor
 @ViewBuilder
 private func libraryEntryMenuContent(store: ProjectStore, catalog: DocumentCatalog,
@@ -559,6 +571,7 @@ private func libraryEntryMenuContent(store: ProjectStore, catalog: DocumentCatal
     }
     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
     Button("Export PDF to Folder") { LibraryPDFExporter.export([entry]) }
+    SyncMenuButton(title: "Sync Document", store: store, scope: .document(entry.url))
     Button("Clear Intermediate Files") { store.clearIntermediateFiles(forTabMain: entry.url) }
     Divider()
     Button("Remove from Library", role: .destructive) {
@@ -1200,6 +1213,7 @@ private struct LibraryFolderRow: View {
                 }
             }
             Button("Export PDFs from This Folder") { LibraryPDFExporter.export(entries) }
+            SyncMenuButton(title: "Sync Folder", store: store, scope: .folder(folderID))
             Menu("Sort By") {
                 ForEach(libraryFolderSortOptions, id: \.self) { order in
                     // A Toggle inside a menu renders the system checkmark for the
@@ -2918,6 +2932,7 @@ private struct NewTabPage: View {
                                     Button("Open in New Tab") {
                                         store.openLibraryEntry(entry, inNewTab: true)
                                     }
+                                    SyncMenuButton(title: "Sync Document", store: store, scope: .document(entry.url))
                                 }
 
                             }
@@ -2963,6 +2978,7 @@ private struct NewTabPage: View {
                                     Button("Open in New Tab") {
                                         store.openLibraryEntry(entry, inNewTab: true)
                                     }
+                                    SyncMenuButton(title: "Sync Document", store: store, scope: .document(entry.url))
                                 }
 
                             }

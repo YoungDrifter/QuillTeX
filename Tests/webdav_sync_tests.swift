@@ -5,6 +5,7 @@ private final class MockWebDAVTransport: WebDAVTransport {
     var files: [String: Data] = [:]
     var directories: Set<String> = []
     var putCount = 0
+    var failIndexWrite = false
 
     private func key(_ components: [String]) -> String {
         components.joined(separator: "/")
@@ -20,7 +21,12 @@ private final class MockWebDAVTransport: WebDAVTransport {
         files[key(components)] != nil || directories.contains(key(components))
     }
 
+    func get(_ components: [String]) async throws -> Data? {
+        files[key(components)]
+    }
+
     func put(_ data: Data, at components: [String], contentType: String) async throws {
+        if failIndexWrite { throw WebDAVError.server(503, nil) }
         putCount += 1
         files[key(components)] = data
     }
@@ -66,7 +72,7 @@ struct WebDAVSyncTests {
 
         // MARK: - Snapshot
 
-        let snapshot = SyncSnapshotBuilder.build(catalog: catalog, outputDirectory: ".")
+        let snapshot = try SyncSnapshotBuilder.build(catalog: catalog, outputDirectory: ".")
         check(snapshot.folders.count == 1, "snapshot includes library folders")
         check(snapshot.projects.count == 1, "snapshot includes library documents")
         check(snapshot.projects[0].id == entry.id.uuidString, "snapshot uses the stable library id")
@@ -171,6 +177,96 @@ struct WebDAVSyncTests {
         let finalData = try XCTUnwrap(transport.files["QuillTeX/v1/index.json"])
         let finalIndex = try SyncEncoding.decoder().decode(SyncIndex.self, from: finalData)
         check(finalIndex.projects[0].pdf == nil, "a missing PDF becomes null in the index")
+
+        // MARK: - Scoped publishing
+
+        let chapterFolder = try catalog.createFolder(named: "Chapters", parentID: research.id)
+        let emptyFolder = try catalog.createFolder(named: "Empty", parentID: research.id)
+        let betaURL = projectDirectory.appendingPathComponent("beta.tex")
+        let betaPDF = projectDirectory.appendingPathComponent("beta.pdf")
+        let gammaURL = projectDirectory.appendingPathComponent("gamma.tex")
+        let gammaPDF = projectDirectory.appendingPathComponent("gamma.pdf")
+        try Data().write(to: betaURL)
+        try Data().write(to: gammaURL)
+        let beta = try catalog.link(betaURL)
+        let gamma = try catalog.link(gammaURL)
+        catalog.setFolder(beta.id, folderID: chapterFolder.id)
+        let sharedPDF = Data("%PDF-1.4\nshared PDF".utf8)
+        try sharedPDF.write(to: betaPDF)
+        try sharedPDF.write(to: gammaPDF)
+
+        let scopedTransport = MockWebDAVTransport()
+        let scopedStore = SyncLedgerStore(directory: base.appendingPathComponent("scoped-data"))
+        let scopedEngine = SyncEngine(catalog: catalog, ledgerStore: scopedStore, transport: scopedTransport,
+                                      configuration: configuration, outputDirectory: ".")
+        let indexKey = "QuillTeX/v1/index.json"
+        func scopedIndex() throws -> SyncIndex {
+            try SyncEncoding.decoder().decode(SyncIndex.self, from: XCTUnwrap(scopedTransport.files[indexKey]))
+        }
+
+        let one = try await scopedEngine.run(scope: .document(betaURL))
+        let oneIndex = try scopedIndex()
+        check(one.projectCount == 1 && one.uploadedPDFs == 1, "document sync uploads one selected PDF")
+        check(oneIndex.projects.map(\.id) == [beta.id.uuidString], "a first document sync publishes only that document")
+        check(oneIndex.folders.map(\.name) == ["Research", "Chapters"], "a document includes only its folder ancestry")
+        check(oneIndex.revision == 1, "the first scoped index starts at revision one")
+
+        let unsorted = try await scopedEngine.run(scope: .folder(nil))
+        check(unsorted.projectCount == 1 && unsorted.uploadedPDFs == 0 && unsorted.uploadedIndex,
+              "Unsorted sync includes unfiled documents and shares identical blobs")
+        let beforeFolder = try scopedIndex()
+        let outside = try XCTUnwrap(beforeFolder.projects.first { $0.id == gamma.id.uuidString })
+        let outsideBlob = try XCTUnwrap(outside.pdf?.blob)
+
+        // A new process with no local bookkeeping must preserve the published index.
+        try scopedStore.save(SyncLedger())
+        let newEngine = SyncEngine(catalog: catalog, ledgerStore: scopedStore, transport: scopedTransport,
+                                    configuration: configuration, outputDirectory: ".")
+        try Data("%PDF-1.4\nupdated chapter".utf8).write(to: betaPDF)
+        try Data("%PDF-1.4\nunsynced outside change".utf8).write(to: gammaPDF)
+        try catalog.renameFolder(research.id, to: "Updated Research")
+        let folder = try await newEngine.run(scope: .folder(research.id))
+        let afterFolder = try scopedIndex()
+        check(folder.projectCount == 1 && folder.uploadedPDFs == 1, "folder sync publishes descendant documents only")
+        check(afterFolder.folders.contains { $0.id == emptyFolder.id.uuidString }, "folder sync includes empty nested folders")
+        check(afterFolder.projects.first { $0.id == beta.id.uuidString }?.folderPath == ["Updated Research", "Chapters"],
+              "folder sync publishes the selected hierarchy")
+        check(afterFolder.projects.first { $0.id == gamma.id.uuidString } == outside, "folder sync leaves unrelated published metadata intact")
+        check(scopedTransport.files["QuillTeX/v1/\(outsideBlob)"] == sharedPDF, "a shared blob stays while another document references it")
+        check(afterFolder.revision == beforeFolder.revision + 1, "scoped sync continues the published revision after resetting the ledger")
+
+        let chapterBeforeFailure = try XCTUnwrap(afterFolder.projects.first { $0.id == beta.id.uuidString }?.pdf?.blob)
+        try Data("%PDF-1.4\nretry chapter".utf8).write(to: betaPDF)
+        scopedTransport.failIndexWrite = true
+        do {
+            _ = try await newEngine.run(scope: .document(betaURL))
+            fatalError("FAILED: failed index write must fail scoped sync")
+        } catch WebDAVError.server(503, nil) {}
+        let afterFailure = try scopedIndex()
+        check(afterFailure == afterFolder, "a failed publish leaves the old index intact")
+        check(scopedTransport.files["QuillTeX/v1/\(chapterBeforeFailure)"] != nil, "a failed publish leaves the old PDF intact")
+
+        scopedTransport.failIndexWrite = false
+        let retry = try await newEngine.run(scope: .document(betaURL))
+        check(retry.uploadedPDFs == 0 && retry.uploadedIndex, "retry reuses the PDF uploaded before the index failure")
+        check(scopedTransport.files["QuillTeX/v1/\(chapterBeforeFailure)"] == nil, "successful retry cleans up the previous selected PDF")
+        let unchanged = try await newEngine.run(scope: .document(betaURL))
+        check(unchanged.uploadedPDFs == 0 && !unchanged.uploadedIndex, "unchanged scoped sync performs no upload")
+
+        let validIndex = scopedTransport.files[indexKey]
+        scopedTransport.files[indexKey] = Data("invalid index".utf8)
+        let putCountBeforeInvalidIndex = scopedTransport.putCount
+        do {
+            _ = try await newEngine.run(scope: .document(betaURL))
+            fatalError("FAILED: malformed remote index must fail scoped sync")
+        } catch SyncError.invalidIndex {}
+        check(scopedTransport.putCount == putCountBeforeInvalidIndex, "invalid remote index prevents any upload")
+        scopedTransport.files[indexKey] = validIndex
+
+        let full = try await newEngine.run()
+        let fullIndex = try scopedIndex()
+        check(full.projectCount == 3 && full.uploadedPDFs == 1 && full.uploadedIndex, "full sync still publishes the whole library after scoped syncs")
+        check(fullIndex.projects.contains { $0.id == entry.id.uuidString }, "full sync includes previously unsynced documents")
 
         print("PASS: \(checks) webdav-sync assertions")
     }

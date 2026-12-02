@@ -1,9 +1,7 @@
 import Foundation
 import Combine
 
-/// Owns the single manual sync operation. There is deliberately no timer and no
-/// automatic trigger: the only entry points are the sidebar Sync button and the
-/// Sync settings page.
+/// Coordinates the manual sync operation shared by the toolbar and context menus.
 @MainActor
 final class SyncController: ObservableObject {
     static let shared = SyncController()
@@ -25,7 +23,7 @@ final class SyncController: ObservableObject {
         }
     }
 
-    func syncNow() {
+    func syncNow(scope: SyncScope, onNotConfigured: () -> Void) {
         guard !isSyncing else { return }
         let settings = SyncSettings.shared
         settings.loadPasswordIfNeeded()
@@ -33,10 +31,7 @@ final class SyncController: ObservableObject {
         guard let baseURL = settings.baseURL,
               let configuration = settings.makeConfiguration(),
               settings.isConfigured else {
-            SettingsNavigation.shared.section = .sync
-            QuillDialogCenter.shared.showAlert(
-                "Sync Not Configured",
-                "Enter your Nutstore WebDAV URL, account, and app password in Settings > Sync.")
+            onNotConfigured()
             return
         }
 
@@ -55,7 +50,7 @@ final class SyncController: ObservableObject {
 
         task = Task { [weak self] in
             do {
-                let summary = try await engine.run { [weak self] message in
+                let summary = try await engine.run(scope: scope) { [weak self] message in
                     self?.statusMessage = message
                 }
                 guard let self else { return }
@@ -71,6 +66,15 @@ final class SyncController: ObservableObject {
                 self.statusMessage = "Sync failed"
                 QuillDialogCenter.shared.showAlert("Sync Failed", error.localizedDescription)
             }
+        }
+    }
+}
+
+extension ProjectStore {
+    func sync(_ scope: SyncScope = .library) {
+        SyncController.shared.syncNow(scope: scope) {
+            SettingsNavigation.shared.section = .sync
+            openSettingsTab()
         }
     }
 }

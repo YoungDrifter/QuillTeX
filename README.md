@@ -6,9 +6,9 @@
 
 一个克制的原生 macOS LaTeX 编辑器，让源码、工程结构与 PDF 成稿在同一个工作区中保持联系。
 
-**Version 2.2.1** · macOS 14+ · Apple Silicon
+**Version 2.2.2** · macOS 14+ · Apple Silicon
 
-[下载 2.2.1](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.1)
+[下载 2.2.2](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.2)
 
 ![QuillTeX · 文档库](docs/demo/document-library.png)
 
@@ -37,10 +37,11 @@
 - 设置以标签打开；侧栏第 2 页显示编译配置、自动构建与 Library 分类，以及应用版本。
 - 每天自动检查 GitHub 正式版；有更新时在应用内提示、下载并安装，也可从应用菜单手动检查。
 - 顶栏同步按钮可手动把编译后的 PDF 与文稿库信息（文件夹、标签、星标等）单向发布到坚果云 WebDAV，供另一个只读应用接收；只上传新增或变化的内容，旧 PDF 版本会清理，TeX 源码仍留在本机。
+- 右键文档库中的文稿、文件夹或文稿标签，可单独同步选中的文稿或整个文件夹及其子文件夹。
 
 ## 安装
 
-从 [Releases](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.1) 下载 `QuillTeX-2.2.1.dmg`，打开后将 **QuillTeX.app** 拖入 **Applications**。`SHA256SUMS.txt` 提供安装包校验值。
+从 [Releases](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.2) 下载 `QuillTeX-2.2.2.dmg`，打开后将 **QuillTeX.app** 拖入 **Applications**。`SHA256SUMS.txt` 提供安装包校验值。
 
 当前版本使用 ad-hoc 签名，尚未经过 Apple 公证。
 
@@ -161,6 +162,12 @@ Folder 侧栏、文件与文件夹右键、文档标签和文档库文稿均可�
 文档库列表内容在滚动边缘渐隐为透明，源码编辑与 PDF 预览顶部跟随滚动柔化；工具栏和窗格胶囊统一玻璃材质，按钮、文档行与悬停提示采用圆角高亮和轻阴影。
 
 [更新说明](docs/versions/2.2.1/README.md) · [下载 2.2.1](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.1)
+
+### 2.2.2 · 按项同步与窗口背景
+
+文稿、文件夹和文稿标签的右键菜单支持按项同步。窗口磨砂更清晰地呈现背后的色调，编辑区和 PDF 页面保留白底。
+
+[更新说明](docs/versions/2.2.2/README.md) · [下载 2.2.2](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.2)
 
 ## 本地构建
 

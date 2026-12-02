@@ -191,22 +191,15 @@ final class WorkspaceDividerView: NSSplitView {
     }
 }
 
-/// The content column's backdrop. It mirrors `SidebarBackdrop` from
-/// surface_styles.swift: the same behind-window sidebar material showing the
-/// desktop tint without a white veil, or an opaque light gray surface when the
-/// system reduces transparency. The top bar and the white editor card are
-/// layered on top.
+/// Shared by the sidebar and the content column so the window tint is continuous.
 final class WorkspaceBackdropView: NSVisualEffectView {
-    static let whiteVeil = NSColor.white.withAlphaComponent(0.0)
-    /// Matches `Palette.sidebarSurface` used for the opaque sidebar variant.
-    static let opaqueSurface = NSColor(white: 0.945, alpha: 1)
+    static let opaqueSurface = NSColor(srgbRed: 0.91, green: 0.91, blue: 0.91, alpha: 1)
 
     let veilView = NSView()
     private var accessibilityObserver: NSObjectProtocol?
 
     /// AppKit counterpart of SwiftUI's `accessibilityReduceTransparency`.
     var reducesTransparency: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
-    var veilColor: NSColor { reducesTransparency ? Self.opaqueSurface : Self.whiteVeil }
 
     init() {
         super.init(frame: .zero)
@@ -219,7 +212,7 @@ final class WorkspaceBackdropView: NSVisualEffectView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func configure() {
-        material = .sidebar
+        material = .menu
         blendingMode = .behindWindow
         state = .active
         isEmphasized = false
@@ -227,10 +220,13 @@ final class WorkspaceBackdropView: NSVisualEffectView {
         veilView.autoresizingMask = [.width, .height]
         veilView.frame = bounds
         addSubview(veilView)
-        updateVeil()
+        updateVeil(reducingTransparency: reducesTransparency)
         accessibilityObserver = NotificationCenter.default.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: nil, queue: .main) { [weak self] _ in self?.updateVeil() }
+            object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.updateVeil(reducingTransparency: self.reducesTransparency)
+            }
     }
 
     override func layout() {
@@ -238,8 +234,8 @@ final class WorkspaceBackdropView: NSVisualEffectView {
         veilView.frame = bounds
     }
 
-    func updateVeil() {
-        veilView.layer?.backgroundColor = veilColor.cgColor
+    func updateVeil(reducingTransparency: Bool) {
+        veilView.layer?.backgroundColor = reducingTransparency ? Self.opaqueSurface.cgColor : nil
         needsDisplay = true
     }
 

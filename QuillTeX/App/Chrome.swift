@@ -9,11 +9,7 @@ enum Palette {
     static let primaryInk = Color(white: 0.13)
     static let secondaryInk = Color(white: 0.46)
     static let subtleSurface = Color(white: 0.965)
-    static let sidebarSurface = Color(white: 0.945)
-    /// The blurred sidebar material carries the desktop colour on its own. No
-    /// white veil is laid over it, so the wallpaper tint reads a little more
-    /// strongly while the material's blur keeps background text illegible.
-    static let sidebarVeil = Color.white.opacity(0.0)
+    static let sidebarSurface = Color(nsColor: WorkspaceBackdropView.opaqueSurface)
     static let controlSurface = Color(white: 0.985)
     static let hairline = Color.black.opacity(0.085)
     /// Opaque separator for dividers that sit over a behind-window material.
@@ -307,7 +303,7 @@ struct TopBar: View {
                         .accessibilityHidden(!showsDocumentControls)
                         .layoutPriority(2)
                     }
-                    SyncChromeButton { syncNow() }
+                    SyncChromeButton { store.sync() }
                         .padding(.leading, 2)
                 }
                 .onAppear {
@@ -356,16 +352,6 @@ struct TopBar: View {
             }
             .frame(height: ChromeMetrics.topBarHeight)
         ).frame(height: ChromeMetrics.topBarHeight)
-    }
-
-    private func syncNow() {
-        SyncSettings.shared.loadPasswordIfNeeded()
-        guard SyncSettings.shared.isConfigured else {
-            SettingsNavigation.shared.section = .sync
-            store.openSettingsTab()
-            return
-        }
-        SyncController.shared.syncNow()
     }
 
     // MARK: - Tabs
@@ -530,6 +516,7 @@ struct TopBar: View {
                             ?? LibraryEntry(path: path.path, displayName: tab.title)
                         LibraryPDFExporter.export([entry])
                     }
+                    SyncMenuButton(title: "Sync Document", store: store, scope: .document(path))
                 }
             }
 

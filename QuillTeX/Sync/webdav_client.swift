@@ -51,14 +51,13 @@ protocol WebDAVTransport {
     func testConnection() async throws
     func ensureDirectory(_ components: [String]) async throws
     func exists(_ components: [String]) async throws -> Bool
+    func get(_ components: [String]) async throws -> Data?
     func put(_ data: Data, at components: [String], contentType: String) async throws
     func put(fileAt url: URL, at components: [String], contentType: String) async throws
     func delete(_ components: [String]) async throws
 }
 
-/// A deliberately small WebDAV client for the one-way upload path. It only
-/// needs Basic auth, MKCOL, PROPFIND (existence) and PUT; it never reads or
-/// merges remote content.
+/// WebDAV transport for publishing PDFs and the library index.
 final class WebDAVClient: WebDAVTransport {
     let baseURL: URL
     let username: String
@@ -137,6 +136,14 @@ final class WebDAVClient: WebDAVTransport {
                                   headers: ["Content-Type": contentType], body: data)
         let (responseData, response) = try await send(request)
         try require(response.statusCode, allowed: [200, 201, 204], data: responseData)
+    }
+
+    func get(_ components: [String]) async throws -> Data? {
+        let request = makeRequest("GET", url: url(for: components, directory: false))
+        let (data, response) = try await send(request)
+        if response.statusCode == 404 { return nil }
+        try require(response.statusCode, allowed: [200], data: data)
+        return data
     }
 
     func put(fileAt url: URL, at components: [String], contentType: String) async throws {

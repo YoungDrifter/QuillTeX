@@ -34,9 +34,8 @@ private struct StagedPDF: Sendable {
 }
 
 /// One-way publisher: local library → WebDAV `index.json` + immutable PDF blobs.
-/// It never downloads or merges remote content. The only remote read is an
-/// existence check for the index so a manually deleted/missing remote copy can
-/// be republished on the next click.
+/// A scoped publish reads the existing index so entries outside the selection
+/// stay published. The remote index is never applied to the local library.
 @MainActor
 final class SyncEngine {
     private let catalog: DocumentCatalog
@@ -60,17 +59,28 @@ final class SyncEngine {
         self.ledger = ledgerStore.load()
     }
 
-    func run(progress: (String) -> Void = { _ in }) async throws -> SyncSummary {
+    func run(scope: SyncScope = .library, progress: (String) -> Void = { _ in }) async throws -> SyncSummary {
         let v1 = configuration.remotePath + ["v1"]
         let blobs = v1 + ["blobs"]
+        let indexPath = v1 + ["index.json"]
         directoriesReady = false
 
         progress("Preparing library…")
-        let snapshot = SyncSnapshotBuilder.build(catalog: catalog, outputDirectory: outputDirectory)
+        let snapshot = try SyncSnapshotBuilder.build(catalog: catalog, outputDirectory: outputDirectory, scope: scope)
+        let published = scope.isLibrary ? nil : try await publishedIndex(at: indexPath)
+        let oldProjects = published?.projects ?? []
         var projects = snapshot.projects
+        let selectedIDs = Set(projects.map(\.id))
+        let folders = mergedFolders(snapshot, published: published?.folders ?? [])
+        var availableBlobs = scope.isLibrary
+            ? Set(ledger.uploadedBlobs)
+            : Set(oldProjects.compactMap { $0.pdf?.sha256 })
         var uploadedPDFs = 0
         var missingPDFs = 0
 
+        if !scope.isLibrary {
+            try applyPublishedFolderPaths(folders, checking: snapshot.folders, to: &projects)
+        }
         for index in projects.indices {
             let project = projects[index]
             guard let pdfURL = snapshot.pdfURLs[project.id] else {
@@ -79,30 +89,39 @@ final class SyncEngine {
                 continue
             }
             let result = try await uploadPDF(project: project, pdfURL: pdfURL,
-                                             v1: v1, blobs: blobs, progress: progress)
+                                             v1: v1, blobs: blobs, availableBlobs: availableBlobs, progress: progress)
             projects[index].pdf = result.record
+            availableBlobs.insert(result.record.sha256)
             uploadedPDFs += result.uploaded
         }
 
+        let allProjects = (oldProjects.filter { !selectedIDs.contains($0.id) } + projects).sorted { $0.id < $1.id }
         let content = SyncIndexContent(appVersion: configuration.appVersion,
-                                       folders: snapshot.folders,
-                                       projects: projects)
+                                       folders: folders,
+                                       projects: allProjects)
         // "Last viewed" changes whenever a document is opened. It is useful
         // metadata but must not make the whole index look new on every sync.
         let fingerprint = try SyncEncoding.fingerprint(Self.fingerprintContent(content))
-        var needsIndex = fingerprint != ledger.indexFingerprint
-        if !needsIndex {
-            // Do not read the remote index, only check that it still exists.
-            let exists = try await transport.exists(v1 + ["index.json"])
-            needsIndex = !exists
+        let needsIndex: Bool
+        if scope.isLibrary {
+            if fingerprint != ledger.indexFingerprint {
+                needsIndex = true
+            } else {
+                let exists = try await transport.exists(indexPath)
+                needsIndex = !exists
+            }
+        } else if let published {
+            let previous = SyncIndexContent(appVersion: published.appVersion, folders: published.folders, projects: published.projects)
+            needsIndex = fingerprint != (try SyncEncoding.fingerprint(Self.fingerprintContent(previous)))
+        } else {
+            needsIndex = true
         }
 
-        var uploadedIndex = false
-        var revision = max(1, ledger.revision)
+        var revision = published?.revision ?? ledger.revision
         if needsIndex {
             try await prepareDirectories(v1: v1, blobs: blobs)
             progress("Updating library…")
-            revision = max(1, ledger.revision + 1)
+            revision = max(revision, ledger.revision, 0) + 1
             let index = SyncIndex(schemaVersion: 1,
                                   revision: revision,
                                   generatedAt: Date(),
@@ -110,41 +129,83 @@ final class SyncEngine {
                                   folders: content.folders,
                                   projects: content.projects)
             let data = try SyncEncoding.encoded(index)
-            try await transport.put(data, at: v1 + ["index.json"], contentType: "application/json")
-            ledger.indexFingerprint = fingerprint
-            ledger.revision = revision
-            uploadedIndex = true
+            try await transport.put(data, at: indexPath, contentType: "application/json")
         }
+        ledger.indexFingerprint = fingerprint
+        ledger.revision = revision
 
-        // The remote index is now the current snapshot, so content-addressed
-        // blobs from older PDF versions can be removed. This keeps the Nutstore
-        // folder at one PDF per project instead of accumulating every compile.
-        // A failed deletion stays in the ledger and is retried next time.
-        let referenced = Set(projects.compactMap { $0.pdf?.sha256 })
-        let obsolete = Set(ledger.uploadedBlobs).subtracting(referenced)
-        var failedDeletions = Set<String>()
+        // Delete only after publishing the index, and keep shared PDF blobs.
+        let referenced = Set(allProjects.compactMap { $0.pdf?.sha256 })
+        let candidates = scope.isLibrary
+            ? Set(ledger.uploadedBlobs)
+            : Set(oldProjects.filter { selectedIDs.contains($0.id) }.compactMap { $0.pdf?.sha256 })
+        let obsolete = candidates.subtracting(referenced)
+        var removed = Set<String>()
         if !obsolete.isEmpty {
             progress("Cleaning up…")
             for hash in obsolete {
                 do {
                     try await transport.delete(blobs + ["\(hash).pdf"])
+                    removed.insert(hash)
                 } catch {
-                    failedDeletions.insert(hash)
+                    // Keep failed deletions in the ledger for a later full sync.
                 }
             }
         }
         ledger.uploadedBlobs = Array(Set(ledger.uploadedBlobs)
-            .filter { referenced.contains($0) || failedDeletions.contains($0) })
+            .union(referenced).union(obsolete).subtracting(removed))
             .sorted()
-        ledger.pdfStamps = ledger.pdfStamps.filter { referenced.contains($0.value.hash) }
+        if scope.isLibrary {
+            ledger.pdfStamps = ledger.pdfStamps.filter { referenced.contains($0.value.hash) }
+        }
         ledger.lastSyncAt = Date()
         try? ledgerStore.save(ledger)
 
         return SyncSummary(uploadedPDFs: uploadedPDFs,
-                           uploadedIndex: uploadedIndex,
+                           uploadedIndex: needsIndex,
                            projectCount: projects.count,
                            missingPDFs: missingPDFs,
                            revision: revision)
+    }
+
+    private func publishedIndex(at path: [String]) async throws -> SyncIndex? {
+        guard let data = try await transport.get(path) else { return nil }
+        guard let index = try? SyncEncoding.decoder().decode(SyncIndex.self, from: data),
+              index.schemaVersion == 1,
+              Set(index.folders.map(\.id)).count == index.folders.count,
+              Set(index.projects.map(\.id)).count == index.projects.count else { throw SyncError.invalidIndex }
+        return index
+    }
+
+    private func mergedFolders(_ snapshot: SyncSnapshotBuilder.Snapshot, published: [SyncFolderRecord]) -> [SyncFolderRecord] {
+        guard !published.isEmpty else { return snapshot.folders }
+        let publishedIDs = Set(published.map(\.id))
+        let selectedIDs = snapshot.selectedFolderIDs
+        var merged = published.filter { !selectedIDs.contains($0.id) }
+        merged += snapshot.folders.filter { !selectedIDs.contains($0.id) && !publishedIDs.contains($0.id) }
+        let insertion = published.firstIndex { selectedIDs.contains($0.id) } ?? merged.count
+        merged.insert(contentsOf: snapshot.folders.filter { selectedIDs.contains($0.id) }, at: insertion)
+        return merged
+    }
+
+    private func applyPublishedFolderPaths(_ folders: [SyncFolderRecord], checking required: [SyncFolderRecord],
+                                           to projects: inout [SyncProjectRecord]) throws {
+        let byID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+        func path(from id: String?) throws -> [String] {
+            var names: [String] = []
+            var current = id
+            var visited = Set<String>()
+            while let folderID = current, let folder = byID[folderID] {
+                guard visited.insert(folderID).inserted else { throw SyncError.folderHierarchyConflict }
+                names.append(folder.name)
+                current = folder.parentID
+            }
+            return Array(names.reversed())
+        }
+        for folder in required { _ = try path(from: folder.id) }
+        for index in projects.indices {
+            projects[index].folderPath = try path(from: projects[index].folderID)
+        }
     }
 
     // MARK: - PDFs
@@ -153,6 +214,7 @@ final class SyncEngine {
                            pdfURL: URL,
                            v1: [String],
                            blobs: [String],
+                           availableBlobs: Set<String>,
                            progress: (String) -> Void) async throws -> (record: SyncPDFRecord, uploaded: Int) {
         var staged: StagedPDF?
         defer {
@@ -177,7 +239,11 @@ final class SyncEngine {
         }
 
         var uploaded = 0
-        if !ledger.uploadedBlobs.contains(hash) {
+        var exists = availableBlobs.contains(hash)
+        if !exists, ledger.uploadedBlobs.contains(hash) {
+            exists = try await transport.exists(blobs + ["\(hash).pdf"])
+        }
+        if !exists {
             if staged == nil {
                 let copy = try await Self.stage(pdfURL)
                 staged = copy
@@ -190,7 +256,7 @@ final class SyncEngine {
             try await transport.put(fileAt: staged!.url,
                                     at: blobs + ["\(hash).pdf"],
                                     contentType: "application/pdf")
-            ledger.uploadedBlobs.append(hash)
+            if !ledger.uploadedBlobs.contains(hash) { ledger.uploadedBlobs.append(hash) }
             try? ledgerStore.save(ledger)
             uploaded = 1
         }

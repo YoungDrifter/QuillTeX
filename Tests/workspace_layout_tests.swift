@@ -81,19 +81,20 @@ struct WorkspaceLayoutTests {
         check(abs(backdrop.veilView.frame.width - backdrop.bounds.width) < 0.5 &&
               abs(backdrop.veilView.frame.height - backdrop.bounds.height) < 0.5,
               "backdrop veil covers the material")
-        check(backdrop.material == .sidebar, "backdrop uses the sidebar material")
+        check(backdrop.material == .menu, "backdrop uses the more colorful behind-window material")
         check(backdrop.blendingMode == .behindWindow, "backdrop blends with the window background")
         check(backdrop.state == .active, "backdrop stays active")
         check(backdrop.hitTest(NSPoint(x: columnBounds.midX, y: columnBounds.midY)) == nil,
               "decorative backdrop never takes input")
-        let veil = backdrop.veilView.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))?.usingColorSpace(.sRGB)
-        if backdrop.reducesTransparency {
-            check(veil != nil && abs(veil!.whiteComponent - 0.945) < 0.01 && veil!.alphaComponent > 0.99,
-                  "reduced transparency uses the opaque light gray surface")
-        } else {
-            check(veil != nil && abs(veil!.redComponent - 1) < 0.01 && veil!.alphaComponent < 0.01,
-                  "backdrop keeps the wallpaper tint unveiled instead of washing it with white")
-        }
+        check((backdrop.veilView.layer?.backgroundColor != nil) == backdrop.reducesTransparency,
+              "initial backdrop follows the system transparency preference")
+        backdrop.updateVeil(reducingTransparency: true)
+        let solid = backdrop.veilView.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))?.usingColorSpace(.sRGB)
+        check(solid?.alphaComponent == 1 && abs((solid?.redComponent ?? 0) - 0.91) < 0.01,
+              "reduced transparency uses the opaque neutral gray surface")
+        backdrop.updateVeil(reducingTransparency: false)
+        check(backdrop.veilView.layer?.backgroundColor == nil, "standard appearance reveals the native material")
+        backdrop.updateVeil(reducingTransparency: backdrop.reducesTransparency)
         check(abs(card.frame.minX - 8) < 0.5, "card is inset 8 points from the content leading edge")
         check(abs(card.frame.maxX - (columnBounds.width - 8)) < 0.5, "card is inset 8 points from the content trailing edge")
         check(abs(card.frame.minY - 8) < 0.5, "card is inset 8 points from the content bottom")

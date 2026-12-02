@@ -90,6 +90,34 @@ struct SyncConfiguration: Equatable {
     }
 }
 
+enum SyncScope {
+    case library
+    case document(URL)
+    case folder(UUID?)
+
+    var isLibrary: Bool {
+        if case .library = self { return true }
+        return false
+    }
+}
+
+enum SyncError: LocalizedError {
+    case selectionMissing
+    case invalidIndex
+    case folderHierarchyConflict
+
+    var errorDescription: String? {
+        switch self {
+        case .selectionMissing:
+            return "The selected document or folder is no longer in the library."
+        case .invalidIndex:
+            return "The published library index could not be read or uses an unsupported format."
+        case .folderHierarchyConflict:
+            return "The published folder hierarchy conflicts with this selection. Sync the entire library to update it."
+        }
+    }
+}
+
 enum SyncEncoding {
     static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder()
@@ -165,19 +193,52 @@ enum SyncSnapshotBuilder {
         var projects: [SyncProjectRecord]
         /// Entry UUID string -> compiled PDF on this Mac.
         var pdfURLs: [String: URL]
+        /// Ancestors outside the selected folder tree are only added if absent remotely.
+        var selectedFolderIDs: Set<String>
     }
 
-    static func build(catalog: DocumentCatalog, outputDirectory: String) -> Snapshot {
-        let folders = catalog.foldersInTreeOrder().map { item in
+    static func build(catalog: DocumentCatalog, outputDirectory: String, scope: SyncScope = .library) throws -> Snapshot {
+        let entries: [LibraryEntry]
+        let selectedFolderIDs: Set<UUID>
+        switch scope {
+        case .library:
+            entries = catalog.entries
+            selectedFolderIDs = Set(catalog.folders.map(\.id))
+        case .document(let url):
+            guard let entry = catalog.entry(forMainFile: url) else { throw SyncError.selectionMissing }
+            entries = [entry]
+            selectedFolderIDs = []
+        case .folder(let id):
+            if let id {
+                guard catalog.folder(id: id) != nil else { throw SyncError.selectionMissing }
+                selectedFolderIDs = Set(catalog.descendantFolders(of: id).map(\.id)).union([id])
+                entries = catalog.entries.filter { entry in
+                    entry.folderID.map { selectedFolderIDs.contains($0) } ?? false
+                }
+            } else {
+                selectedFolderIDs = []
+                entries = catalog.unsortedEntries
+            }
+        }
+
+        let folderByID = Dictionary(catalog.folders.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        var requiredFolderIDs = selectedFolderIDs
+        for id in selectedFolderIDs.union(entries.compactMap(\.folderID)) {
+            var current: UUID? = id
+            var seen = Set<UUID>()
+            while let folderID = current, seen.insert(folderID).inserted, let folder = folderByID[folderID] {
+                requiredFolderIDs.insert(folderID)
+                current = folder.parentID
+            }
+        }
+
+        let folders = catalog.foldersInTreeOrder().filter { requiredFolderIDs.contains($0.folder.id) }.map { item in
             SyncFolderRecord(id: item.folder.id.uuidString,
                              parentID: item.folder.parentID?.uuidString,
                              name: item.folder.name,
                              color: item.folder.color?.rawValue,
                              sortOrder: item.folder.sortOrder?.rawValue)
         }
-
-        var folderByID: [UUID: LibraryFolder] = [:]
-        for folder in catalog.folders { folderByID[folder.id] = folder }
 
         func folderPath(for id: UUID?) -> [String] {
             var result: [String] = []
@@ -192,10 +253,9 @@ enum SyncSnapshotBuilder {
             return result
         }
 
-        let entries = catalog.entries.sorted { $0.id.uuidString < $1.id.uuidString }
         var projects: [SyncProjectRecord] = []
         var pdfURLs: [String: URL] = [:]
-        for entry in entries {
+        for entry in entries.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
             let id = entry.id.uuidString
             if let pdf = LibraryPDFLocator.pdfURL(for: entry, outputDirectory: outputDirectory) {
                 pdfURLs[id] = pdf.standardizedFileURL
@@ -216,6 +276,7 @@ enum SyncSnapshotBuilder {
                 pdf: nil))
         }
 
-        return Snapshot(folders: folders, projects: projects, pdfURLs: pdfURLs)
+        return Snapshot(folders: folders, projects: projects, pdfURLs: pdfURLs,
+                        selectedFolderIDs: Set(selectedFolderIDs.map(\.uuidString)))
     }
 }

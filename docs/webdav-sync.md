@@ -1,9 +1,12 @@
 # QuillTeX WebDAV sync contract (v1)
 
 QuillTeX publishes a **read-only snapshot** of the document library to a WebDAV
-folder. Uploads are manual (the Sync button in the tab bar); there is no timer
-and no upload-on-build. The receiving app is a reader: it never writes to this
-folder, and QuillTeX never imports remote changes.
+folder. Uploads are manual. The tab bar button publishes the whole library.
+The **Sync Document** and **Sync Folder** context-menu actions publish only the
+selected document or folder subtree. These actions read the published index
+and preserve its other entries. A whole-library sync publishes removals from
+the library. The receiving app is read-only, and QuillTeX does not apply
+remote changes to the local library.
 
 ## Remote layout
 
