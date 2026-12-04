@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Darwin
 
 /// Where the document library sidebar points: every document, starred documents,
 /// one library folder (nil is the built-in Unsorted group) or one tag.
@@ -513,7 +514,9 @@ final class DocumentCatalog: ObservableObject {
     }
 
     func isMissing(_ entry: LibraryEntry) -> Bool {
-        !FileManager.default.fileExists(atPath: entry.path)
+        var info = stat()
+        guard stat(entry.path, &info) != 0 else { return false }
+        return errno == ENOENT || errno == ENOTDIR
     }
 
     // MARK: - Mutations
@@ -736,16 +739,22 @@ final class DocumentCatalog: ObservableObject {
 
     func refreshMetadata() {
         guard storageReadable else { return }
-        for index in entries.indices {
-            let metadata = diskMetadata(for: entries[index].url, kind: entries[index].kind)
+        // Refresh in one pass and publish once so every library view sees the
+        // same entries, with the sidebar's manual order preserved.
+        let refreshed = entries.compactMap { entry -> LibraryEntry? in
+            guard !isMissing(entry) else { return nil }
+            var entry = entry
+            let metadata = diskMetadata(for: entry.url, kind: entry.kind)
             if let updated = metadata.updatedAt {
-                entries[index].updatedAt = updated
+                entry.updatedAt = updated
             }
             if let created = metadata.createdOnDiskAt {
-                entries[index].createdOnDiskAt = created
+                entry.createdOnDiskAt = created
             }
+            return entry
         }
-        // Missing files stay linked, so only metadata is rewritten.
+        guard refreshed != entries else { return }
+        entries = refreshed
         persistIfPossible()
     }
 

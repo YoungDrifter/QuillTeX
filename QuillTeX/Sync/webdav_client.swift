@@ -147,6 +147,7 @@ final class WebDAVClient: WebDAVTransport {
     }
 
     func put(fileAt url: URL, at components: [String], contentType: String) async throws {
+        try Task.checkCancellation()
         let request = makeRequest("PUT", url: self.url(for: components, directory: false),
                                   headers: ["Content-Type": contentType])
         do {
@@ -194,6 +195,7 @@ final class WebDAVClient: WebDAVTransport {
     }
 
     private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
         do {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw WebDAVError.invalidResponse }

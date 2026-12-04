@@ -81,12 +81,16 @@ final class SyncSettings: ObservableObject {
     static let defaultRemoteFolder = "QuillTeX"
 
     private enum Keys {
+        static let enabled = "sync.webdav.enabled"
         static let server = "sync.webdav.server"
         static let account = "sync.webdav.account"
         static let remoteFolder = "sync.webdav.remoteFolder"
     }
 
     private let defaults: UserDefaults
+    @Published var isEnabled: Bool {
+        didSet { defaults.set(isEnabled, forKey: Keys.enabled) }
+    }
     @Published var serverURL: String {
         didSet { defaults.set(serverURL, forKey: Keys.server) }
     }
@@ -112,6 +116,7 @@ final class SyncSettings: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        isEnabled = defaults.object(forKey: Keys.enabled) == nil || defaults.bool(forKey: Keys.enabled)
         serverURL = defaults.string(forKey: Keys.server) ?? Self.defaultServer
         account = defaults.string(forKey: Keys.account) ?? ""
         remoteFolder = defaults.string(forKey: Keys.remoteFolder) ?? Self.defaultRemoteFolder

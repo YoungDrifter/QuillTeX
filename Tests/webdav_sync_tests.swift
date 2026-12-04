@@ -123,6 +123,22 @@ struct WebDAVSyncTests {
                                 configuration: configuration,
                                 outputDirectory: ".")
 
+        let cancelledSync = Task {
+            try await engine.run { message in
+                if message.hasPrefix("Reading ") {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        }
+        do {
+            _ = try await cancelledSync.value
+            fatalError("FAILED: cancelling a sync during PDF preparation must stop it")
+        } catch is CancellationError {
+            check(transport.files.isEmpty && transport.directories.isEmpty,
+                  "cancelling PDF preparation stops before any remote changes")
+            check(store.load().lastSyncAt == nil, "cancelled sync does not record a completed sync")
+        }
+
         let first = try await engine.run()
         check(first.uploadedPDFs == 1, "first sync uploads the PDF")
         check(first.uploadedIndex, "first sync uploads the index")

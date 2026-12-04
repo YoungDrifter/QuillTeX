@@ -180,6 +180,7 @@ private struct OptionalCapsule: ViewModifier {
 }
 struct TopBar: View {
     @ObservedObject var store: ProjectStore
+    @ObservedObject private var syncSettings = SyncSettings.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredTab: UUID?
     @State private var hoveringCloseTab: UUID?
@@ -303,8 +304,10 @@ struct TopBar: View {
                         .accessibilityHidden(!showsDocumentControls)
                         .layoutPriority(2)
                     }
-                    SyncChromeButton { store.sync() }
-                        .padding(.leading, 2)
+                    if syncSettings.isEnabled {
+                        SyncChromeButton { store.sync() }
+                            .padding(.leading, 2)
+                    }
                 }
                 .onAppear {
                     documentControlsRendered = showsDocumentControls

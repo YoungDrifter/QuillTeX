@@ -1018,8 +1018,13 @@ final class ProjectStore: ObservableObject {
     /// Open a document chosen in the library. The sidebar flips to the project page
     /// only once the document actually became the workspace root.
     func openLibraryEntry(_ entry: LibraryEntry, inNewTab: Bool = false) {
+        let entry = catalog?.entry(id: entry.id) ?? entry
+        if let catalog, catalog.isMissing(entry) {
+            catalog.removeEntry(entry.id)
+            return
+        }
         guard FileManager.default.fileExists(atPath: entry.path) else {
-            showError("Document Not Found", "“\(entry.displayName)” is no longer at \(entry.path).\nIt stays in the library until you remove it.")
+            showError("Document Unavailable", "Could not access “\(entry.displayName)” at \(entry.path).")
             return
         }
         if entry.kind == .file {

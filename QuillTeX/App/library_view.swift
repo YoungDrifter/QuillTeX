@@ -153,16 +153,15 @@ private enum LibraryDateColumn {
     }
 }
 
-/// The menu's order list. A folder view also offers Manual and Kind. The active
-/// sort is always included so the menu can never open with no checked item.
-func librarySortMenuOrders(showsAdded: Bool, folderOrders: Bool,
+/// The browser offers field-based sorting. Manual ordering lives in the sidebar.
+func librarySortMenuOrders(showsAdded: Bool, showsKind: Bool,
                            active: LibrarySortOrder) -> [LibrarySortOrder] {
-    var orders: [LibrarySortOrder] = folderOrders
-        ? [.manual, .name, .kind, .lastViewed]
+    var orders: [LibrarySortOrder] = showsKind
+        ? [.name, .kind, .lastViewed]
         : [.name, .lastViewed]
     if showsAdded { orders.append(.added) }
     orders += [.created, .updated]
-    if !orders.contains(active) { orders.append(active) }
+    if active != .manual, !orders.contains(active) { orders.append(active) }
     return orders
 }
 
@@ -171,8 +170,7 @@ private struct LibrarySortMenu: View {
     @Binding var sort: LibrarySortOrder
     @Binding var ascending: Bool
     var showsAdded = true
-    /// Folder views also offer the Finder-style manual order and Kind.
-    var folderOrders = false
+    var showsKind = false
     @State private var hovered = false
 
     var body: some View {
@@ -212,7 +210,7 @@ private struct LibrarySortMenu: View {
     }
 
     private var orders: [LibrarySortOrder] {
-        librarySortMenuOrders(showsAdded: showsAdded, folderOrders: folderOrders, active: sort)
+        librarySortMenuOrders(showsAdded: showsAdded, showsKind: showsKind, active: sort)
     }
 }
 
@@ -530,10 +528,13 @@ struct SyncMenuButton: View {
     let store: ProjectStore
     let scope: SyncScope
     @ObservedObject private var sync = SyncController.shared
+    @ObservedObject private var settings = SyncSettings.shared
 
     var body: some View {
-        Button(title) { store.sync(scope) }
-            .disabled(sync.isSyncing)
+        if settings.isEnabled {
+            Button(title) { store.sync(scope) }
+                .disabled(sync.isSyncing)
+        }
     }
 }
 
@@ -1572,13 +1573,13 @@ struct LibraryBrowser: View {
     var onOpen: () -> Void
 
     @State private var search = ""
-    @State private var sort: LibrarySortOrder = .created
+    @AppStorage("library.browser.sort") private var sort: LibrarySortOrder = .created
     @AppStorage("library.viewMode") private var viewMode: LibraryViewMode = .list
     @State private var newButtonHovered = false
     @State private var searchHovered = false
     @FocusState private var searchFocused: Bool
     @State private var searchFocusMonitor: Any?
-    @State private var sortAscending = false
+    @AppStorage("library.browser.sortAscending") private var sortAscending = false
     @State private var contentWidth: CGFloat = 800
     @State private var browserHeaderHeight: CGFloat = 0
 
@@ -1594,22 +1595,6 @@ struct LibraryBrowser: View {
     private var headerInset: CGFloat { veryCompact ? 16 : LibraryLook.browserInset }
     private var searchWidth: CGFloat { veryCompact ? 132 : (compactHeader ? 168 : 196) }
 
-    /// Folder views carry their own sort (set from the folder's context menu);
-    /// other views keep the toolbar's sort.
-    private var effectiveSort: LibrarySortOrder {
-        if case .folder(let id) = store.librarySelection { return catalog.sortOrder(in: id) }
-        return sort
-    }
-
-    private var sortBinding: Binding<LibrarySortOrder> {
-        Binding(get: { effectiveSort }, set: { newSort in
-            if case .folder(let id) = store.librarySelection {
-                catalog.setSortOrder(newSort, in: id)
-            }
-            sort = newSort
-        })
-    }
-
     private var visibleEntries: [LibraryEntry] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return totalEntries }
@@ -1620,7 +1605,7 @@ struct LibraryBrowser: View {
     }
 
     private var orderedEntries: [LibraryEntry] {
-        catalog.sorted(visibleEntries, by: effectiveSort, ascending: sortAscending)
+        catalog.sorted(visibleEntries, by: sort, ascending: sortAscending)
     }
 
     private var groups: [LibraryDateGroup] {
@@ -1640,17 +1625,21 @@ struct LibraryBrowser: View {
     }
 
     var body: some View {
-        switch store.librarySelection {
-        case .templates:
-            TemplatesBrowser(store: store, library: store.library)
-        case .newTab:
-            NewTabPage(store: store, catalog: catalog,
-                       onOpenEntry: onOpenEntry, onNew: onNew, onOpen: onOpen) { selection, title in
-                store.showLibrary(selection: selection, title: title)
+        Group {
+            switch store.librarySelection {
+            case .templates:
+                TemplatesBrowser(store: store, library: store.library)
+            case .newTab:
+                NewTabPage(store: store, catalog: catalog,
+                           onOpenEntry: onOpenEntry, onNew: onNew, onOpen: onOpen) { selection, title in
+                    store.showLibrary(selection: selection, title: title)
+                }
+            default:
+                browser
             }
-        default:
-            browser
         }
+        .onAppear { catalog.refreshMetadata() }
+        .onChange(of: store.librarySelection) { _, _ in catalog.refreshMetadata() }
     }
 
     private var browser: some View {
@@ -1758,7 +1747,7 @@ struct LibraryBrowser: View {
     }
 
     private var dateColumn: LibraryDateColumn? {
-        switch effectiveSort {
+        switch sort {
         case .manual, .name, .kind: nil
         case .lastViewed: .lastViewed
         case .added: .added
@@ -1869,14 +1858,13 @@ struct LibraryBrowser: View {
 
     private var sortMenu: some View {
         // Same quiet gray wash as the other capsules and the search pill.
-        LibrarySortMenu(sort: sortBinding, ascending: $sortAscending,
-                        showsAdded: true, folderOrders: true)
+        LibrarySortMenu(sort: $sort, ascending: $sortAscending, showsKind: true)
             // Same hover treatment as the neighbouring capsules.
             .modifier(CapsuleHoverWash())
     }
 
     private var columnHeader: some View {
-        LibraryTableHeader(sort: sortBinding, ascending: $sortAscending,
+        LibraryTableHeader(sort: $sort, ascending: $sortAscending,
                            trailingWidth: LibraryLook.rowActionsWidth,
                            showsAdded: showsAddedColumn,
                            showsLastViewed: showsLastViewedColumn,

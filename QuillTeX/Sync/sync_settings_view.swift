@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SyncSettingsView: View {
     @ObservedObject private var settings = SyncSettings.shared
-    @State private var testing = false
+    @State private var connectionTest: Task<Void, Never>?
     @State private var testMessage: String?
     @State private var testIsError = false
 
@@ -12,6 +12,11 @@ struct SyncSettingsView: View {
             subtitle: "Upload PDFs and library details to Nutstore. One-way only."
         ) {
             SettingsCard(title: "Nutstore WebDAV") {
+                SettingsRow(title: "Enable Sync") {
+                    Toggle("Enable Sync", isOn: $settings.isEnabled)
+                        .labelsHidden().toggleStyle(.switch).tint(.blue)
+                }
+
                 VStack(alignment: .leading, spacing: 12) {
                     field("Account", text: $settings.account, prompt: "name@example.com")
                     VStack(alignment: .leading, spacing: 6) {
@@ -25,11 +30,12 @@ struct SyncSettingsView: View {
                     }
                 }
                 .padding(.vertical, 8)
+                .disabled(!settings.isEnabled)
 
                 HStack(spacing: 10) {
-                    Button(testing ? "Testing…" : "Test Connection") { testConnection() }
+                    Button(connectionTest == nil ? "Test Connection" : "Testing…") { testConnection() }
                         .buttonStyle(SettingsActionStyle())
-                        .disabled(testing || !settings.isConfigured)
+                        .disabled(!settings.isEnabled || connectionTest != nil || !settings.isConfigured)
                     if let testMessage {
                         Text(testMessage)
                             .font(.system(size: 11))
@@ -42,9 +48,17 @@ struct SyncSettingsView: View {
             }
         }
         .onAppear {
-            settings.loadPasswordIfNeeded()
+            if settings.isEnabled { settings.loadPasswordIfNeeded() }
+        }
+        .onChange(of: settings.isEnabled) { _, enabled in
+            if enabled {
+                settings.loadPasswordIfNeeded()
+            } else {
+                cancelConnectionTest()
+            }
         }
         .onDisappear {
+            cancelConnectionTest()
             settings.flushPassword()
         }
     }
@@ -58,6 +72,7 @@ struct SyncSettingsView: View {
     }
 
     private func testConnection() {
+        guard settings.isEnabled, connectionTest == nil else { return }
         settings.loadPasswordIfNeeded()
         guard let baseURL = settings.baseURL else {
             testMessage = "Enter a valid https:// WebDAV URL."
@@ -70,23 +85,29 @@ struct SyncSettingsView: View {
             return
         }
 
-        testing = true
         testMessage = nil
         testIsError = false
         let client = WebDAVClient(baseURL: baseURL,
                                   username: settings.trimmedAccount,
                                   password: settings.password)
-        Task { @MainActor in
+        connectionTest = Task { @MainActor in
             do {
                 try await client.testConnection()
-                testing = false
+                guard !Task.isCancelled else { return }
                 testMessage = "Connected"
                 testIsError = false
             } catch {
-                testing = false
+                guard !Task.isCancelled else { return }
                 testMessage = error.localizedDescription
                 testIsError = true
             }
+            connectionTest = nil
         }
+    }
+
+    private func cancelConnectionTest() {
+        connectionTest?.cancel()
+        connectionTest = nil
+        testMessage = nil
     }
 }

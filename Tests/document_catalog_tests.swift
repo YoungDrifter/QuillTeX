@@ -129,9 +129,9 @@ struct DocumentCatalogTests {
         try fm.removeItem(at: doomedFile)
         check(catalog.isMissing(doomedEntry), "isMissing reports a deleted file")
         catalog.refreshMetadata()
-        check(catalog.entry(id: doomedEntry.id) != nil, "refreshMetadata never prunes missing files")
-        catalog.removeEntry(doomedEntry.id)
-        check(catalog.entry(id: doomedEntry.id) == nil, "a missing entry can still be unlinked")
+        check(catalog.entry(id: doomedEntry.id) == nil, "refreshMetadata unlinks a deleted file")
+        check(DocumentCatalog(directory: catalog.directory).entry(id: doomedEntry.id) == nil,
+              "the missing entry stays removed after loading the catalog again")
 
         let keepFile = try writeDocument("keep.tex", in: documents)
         let keepEntry = try catalog.link(keepFile)

@@ -145,6 +145,7 @@ struct WorkspaceView: View {
             else { AppDelegate.openDocuments([url]) }
         }
         .onAppear {
+            store.catalog?.refreshMetadata()
             AppDelegate.openWorkspace = { url in openWindow(id: "workspace", value: url) }
             if store.root == nil, store.projectNamePrompt == nil, let openURL { store.requestOpenProject(openURL) }
 

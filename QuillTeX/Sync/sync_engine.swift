@@ -60,6 +60,7 @@ final class SyncEngine {
     }
 
     func run(scope: SyncScope = .library, progress: (String) -> Void = { _ in }) async throws -> SyncSummary {
+        try Task.checkCancellation()
         let v1 = configuration.remotePath + ["v1"]
         let blobs = v1 + ["blobs"]
         let indexPath = v1 + ["index.json"]
@@ -82,6 +83,7 @@ final class SyncEngine {
             try applyPublishedFolderPaths(folders, checking: snapshot.folders, to: &projects)
         }
         for index in projects.indices {
+            try Task.checkCancellation()
             let project = projects[index]
             guard let pdfURL = snapshot.pdfURLs[project.id] else {
                 ledger.pdfStamps.removeValue(forKey: project.id)
@@ -120,6 +122,7 @@ final class SyncEngine {
         var revision = published?.revision ?? ledger.revision
         if needsIndex {
             try await prepareDirectories(v1: v1, blobs: blobs)
+            try Task.checkCancellation()
             progress("Updating library…")
             revision = max(revision, ledger.revision, 0) + 1
             let index = SyncIndex(schemaVersion: 1,
@@ -129,7 +132,15 @@ final class SyncEngine {
                                   folders: content.folders,
                                   projects: content.projects)
             let data = try SyncEncoding.encoded(index)
-            try await transport.put(data, at: indexPath, contentType: "application/json")
+            do {
+                try await transport.put(data, at: indexPath, contentType: "application/json")
+            } catch {
+                // The server might have accepted a write whose response was
+                // interrupted. Make the next full sync publish a fresh index.
+                ledger.indexFingerprint = nil
+                try? ledgerStore.save(ledger)
+                throw error
+            }
         }
         ledger.indexFingerprint = fingerprint
         ledger.revision = revision
@@ -144,6 +155,7 @@ final class SyncEngine {
         if !obsolete.isEmpty {
             progress("Cleaning up…")
             for hash in obsolete {
+                if Task.isCancelled { break }
                 do {
                     try await transport.delete(blobs + ["\(hash).pdf"])
                     removed.insert(hash)
@@ -266,6 +278,7 @@ final class SyncEngine {
     }
 
     private func prepareDirectories(v1: [String], blobs: [String]) async throws {
+        try Task.checkCancellation()
         guard !directoriesReady else { return }
         try await transport.ensureDirectory(v1)
         try await transport.ensureDirectory(blobs)
@@ -295,7 +308,8 @@ final class SyncEngine {
         let bytes = values?.fileSize ?? 0
         let modified = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
 
-        return try await Task.detached(priority: .utility) {
+        let staging = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
             let temp = FileManager.default.temporaryDirectory
                 .appendingPathComponent("QuillTeX-sync-\(UUID().uuidString).pdf")
             do {
@@ -306,6 +320,11 @@ final class SyncEngine {
                 try? FileManager.default.removeItem(at: temp)
                 throw error
             }
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await staging.value
+        } onCancel: {
+            staging.cancel()
+        }
     }
 }

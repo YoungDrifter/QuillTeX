@@ -13,6 +13,7 @@ final class SyncController: ObservableObject {
 
     private let ledgerStore: SyncLedgerStore
     private var task: Task<Void, Never>?
+    private var enabledSubscription: AnyCancellable?
 
     init() {
         ledgerStore = SyncLedgerStore(directory: DocumentCatalog.shared.directory)
@@ -21,11 +22,14 @@ final class SyncController: ObservableObject {
         if let date = ledger.lastSyncAt {
             statusMessage = "Last sync \(date.formatted(date: .abbreviated, time: .shortened))"
         }
+        enabledSubscription = SyncSettings.shared.$isEnabled.removeDuplicates().sink { [weak self] enabled in
+            if !enabled { self?.task?.cancel() }
+        }
     }
 
     func syncNow(scope: SyncScope, onNotConfigured: () -> Void) {
-        guard !isSyncing else { return }
         let settings = SyncSettings.shared
+        guard settings.isEnabled, !isSyncing else { return }
         settings.loadPasswordIfNeeded()
 
         guard let baseURL = settings.baseURL,
@@ -42,26 +46,34 @@ final class SyncController: ObservableObject {
         let client = WebDAVClient(baseURL: baseURL,
                                   username: settings.trimmedAccount,
                                   password: settings.password)
-        let engine = SyncEngine(catalog: DocumentCatalog.shared,
+        let catalog = DocumentCatalog.shared
+        catalog.refreshMetadata()
+        let engine = SyncEngine(catalog: catalog,
                                 ledgerStore: ledgerStore,
                                 transport: client,
                                 configuration: configuration,
                                 outputDirectory: BuildSettings.shared.outputDirectory)
 
         task = Task { [weak self] in
+            defer {
+                self?.isSyncing = false
+                self?.task = nil
+            }
             do {
                 let summary = try await engine.run(scope: scope) { [weak self] message in
                     self?.statusMessage = message
                 }
                 guard let self else { return }
-                self.isSyncing = false
                 self.lastError = nil
                 self.lastSyncAt = Date()
                 self.statusMessage = summary.message
-                QuillToast.shared.show(summary.message)
+                if !Task.isCancelled { QuillToast.shared.show(summary.message) }
             } catch {
                 guard let self else { return }
-                self.isSyncing = false
+                if Task.isCancelled {
+                    self.statusMessage = "Sync cancelled"
+                    return
+                }
                 self.lastError = error.localizedDescription
                 self.statusMessage = "Sync failed"
                 QuillDialogCenter.shared.showAlert("Sync Failed", error.localizedDescription)
