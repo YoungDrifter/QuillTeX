@@ -152,7 +152,7 @@ struct ChromeSegmentedGroup<Selection: Equatable, Content: View>: View {
 /// the highlight stays inside the original hit area.
 struct ChromeHoverFeedback: ViewModifier {
     var selected = false
-    /// Sync status is shown immediately on pointer entry.
+    /// Optional tooltip shown immediately on pointer entry.
     var tooltip: String? = nil
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

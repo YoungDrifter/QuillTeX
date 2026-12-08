@@ -392,6 +392,7 @@ final class SyncPDFView: PDFView {
         let page = page(for: point, nearest: true)
         let pagePoint = page.map { convert(point, to: $0) }
         scaleFactor = min(maxScaleFactor, max(minScaleFactor, scaleFactor * (1 + event.magnification)))
+        configureHorizontalScrolling()
         // Keep the page point under the fingers while PDFKit lays out the new scale.
         if let page, let pagePoint, let scroll = documentView?.enclosingScrollView {
             layoutDocumentView()
@@ -401,6 +402,17 @@ final class SyncPDFView: PDFView {
             scroll.reflectScrolledClipView(scroll.contentView)
         }
         scheduleReadingStateReport()
+    }
+
+    /// PDFView drops horizontal scrolling deltas. Hand them to its scroll view so
+    /// a zoomed page can pan left and right with the trackpad or a mouse wheel.
+    override func scrollWheel(with event: NSEvent) {
+        guard abs(event.scrollingDeltaX) > 0.01,
+              let scroll = documentView?.enclosingScrollView else {
+            super.scrollWheel(with: event)
+            return
+        }
+        scroll.scrollWheel(with: event)
     }
 
     /// Where the reader is: page number and the point (top-left origin) at the top of

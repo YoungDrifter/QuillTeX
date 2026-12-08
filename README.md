@@ -6,9 +6,9 @@
 
 一个克制的原生 macOS LaTeX 编辑器，让源码、工程结构与 PDF 成稿在同一个工作区中保持联系。
 
-**Version 2.2.3** · macOS 14+ · Apple Silicon
+**Version 2.2.4** · macOS 14+ · Apple Silicon
 
-[下载 2.2.3](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.3)
+[下载 2.2.4](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.4)
 
 ![QuillTeX · 文档库](docs/demo/document-library.png)
 
@@ -36,12 +36,10 @@
 - TeX 与 PDF 跟随外部保存自动刷新；存在未保存的 TeX 编辑时，可选择保留当前编辑或采用外部版本。
 - 设置以标签打开；侧栏第 2 页显示编译配置、自动构建与 Library 分类，以及应用版本。
 - 每天自动检查 GitHub 正式版；有更新时在应用内提示、下载并安装，也可从应用菜单手动检查。
-- 顶栏同步按钮可手动把编译后的 PDF 与文稿库信息（文件夹、标签、星标等）单向发布到坚果云 WebDAV，供另一个只读应用接收；只上传新增或变化的内容，旧 PDF 版本会清理，TeX 源码仍留在本机。
-- 右键文档库中的文稿、文件夹或文稿标签，可单独同步选中的文稿或整个文件夹及其子文件夹。可在 Settings → Sync 中关闭同步。
 
 ## 安装
 
-从 [Releases](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.3) 下载 `QuillTeX-2.2.3.dmg`，打开后将 **QuillTeX.app** 拖入 **Applications**。`SHA256SUMS.txt` 提供安装包校验值。
+从 [Releases](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.4) 下载 `QuillTeX-2.2.4.dmg`，打开后将 **QuillTeX.app** 拖入 **Applications**。`SHA256SUMS.txt` 提供安装包校验值。
 
 当前版本使用 ad-hoc 签名，尚未经过 Apple 公证。
 
@@ -174,6 +172,12 @@ Folder 侧栏、文件与文件夹右键、文档标签和文档库文稿均可�
 文稿库自动清理已从本机删除的文稿。同步可在设置中关闭，主页排序与侧栏独立，手动排序保留在侧栏。
 
 [更新说明](docs/versions/2.2.3/README.md) · [下载 2.2.3](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.3)
+
+### 2.2.4 · 移除同步与 PDF 横向移动
+
+移除顶栏同步按钮、Settings → Sync 设置页，以及文稿、文件夹和标签右键菜单中的同步操作；PDF 预览放大后可左右移动。本地文稿、PDF 与 SyncTeX 双向定位保持原样。
+
+[更新说明](docs/versions/2.2.4/README.md) · [下载 2.2.4](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.4)
 
 ## 本地构建
 

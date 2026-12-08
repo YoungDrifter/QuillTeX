@@ -180,7 +180,6 @@ private struct OptionalCapsule: ViewModifier {
 }
 struct TopBar: View {
     @ObservedObject var store: ProjectStore
-    @ObservedObject private var syncSettings = SyncSettings.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredTab: UUID?
     @State private var hoveringCloseTab: UUID?
@@ -303,10 +302,6 @@ struct TopBar: View {
                         .allowsHitTesting(showsDocumentControls)
                         .accessibilityHidden(!showsDocumentControls)
                         .layoutPriority(2)
-                    }
-                    if syncSettings.isEnabled {
-                        SyncChromeButton { store.sync() }
-                            .padding(.leading, 2)
                     }
                 }
                 .onAppear {
@@ -519,7 +514,6 @@ struct TopBar: View {
                             ?? LibraryEntry(path: path.path, displayName: tab.title)
                         LibraryPDFExporter.export([entry])
                     }
-                    SyncMenuButton(title: "Sync Document", store: store, scope: .document(path))
                 }
             }
 
@@ -727,43 +721,4 @@ private struct TabStripWidthKey: PreferenceKey {
 private struct TabStripViewportWidthKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-/// Compact Sync control at the far right of the tab bar. It stays available on
-/// library and settings tabs; the Settings entry remains in the library sidebar.
-private struct SyncChromeButton: View {
-    @ObservedObject private var sync = SyncController.shared
-    let action: () -> Void
-
-    var body: some View {
-        Button {
-            HoverTipPresenter.shared.hide()
-            action()
-        } label: {
-            ZStack {
-                if sync.isSyncing {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Palette.primaryInk)
-                } else {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: ChromeMetrics.chromeIconSize, weight: .regular))
-                }
-            }
-            .frame(width: ChromeMetrics.chromeControlHeight, height: ChromeMetrics.chromeControlHeight)
-            .contentShape(Circle())
-        }
-        .buttonStyle(ChromeButtonStyle())
-        .modifier(ChromeHoverFeedback(tooltip: helpText))
-        .chromeControlBoundary()
-        .disabled(sync.isSyncing)
-        .accessibilityLabel("Sync")
-        .accessibilityHint(helpText)
-    }
-
-    private var helpText: String {
-        if sync.isSyncing { return "Syncing…" }
-        guard let date = sync.lastSyncAt else { return "Not synced yet" }
-        return "Last sync: \(date.formatted(date: .abbreviated, time: .shortened))"
-    }
 }

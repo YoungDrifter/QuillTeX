@@ -1337,19 +1337,6 @@ struct EditorBehaviorTests {
         check(fallbackSortMenu.contains(.added),
               "the active sort is never missing from the sort menu")
 
-        let syncSuite = "QuillTeX.SyncSettingsTests.\(UUID().uuidString)"
-        let syncDefaults = UserDefaults(suiteName: syncSuite)!
-        defer { syncDefaults.removePersistentDomain(forName: syncSuite) }
-        let syncSettings = SyncSettings(defaults: syncDefaults)
-        check(syncSettings.isEnabled, "sync remains enabled by default")
-        syncSettings.account = "test@example.com"
-        syncSettings.isEnabled = false
-        let restoredSyncSettings = SyncSettings(defaults: syncDefaults)
-        check(!restoredSyncSettings.isEnabled && restoredSyncSettings.account == "test@example.com",
-              "disabling sync survives relaunch and preserves its account")
-        restoredSyncSettings.isEnabled = true
-        check(SyncSettings(defaults: syncDefaults).isEnabled, "re-enabling sync also survives relaunch")
-
         // MARK: Template tabs stay template editor pages
 
         let templateRoot = directory.appendingPathComponent("TemplateTabs", isDirectory: true)
