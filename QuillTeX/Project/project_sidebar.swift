@@ -278,14 +278,15 @@ private struct DocumentSidebarHeader: View {
     }
     private var entry: LibraryEntry? {
         guard let root = store.root else { return nil }
-        return LibraryEntry(path: root.path, displayName: title,
-                            kind: root.lastPathComponent == "main.tex" ? .project : .file)
+        return store.catalog?.entry(forMainFile: root)
+            ?? LibraryEntry(path: root.path, displayName: title, projectDirectoryPath: store.directory?.path)
     }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 if let entry {
-                    LibraryDocumentThumbnail(entry: entry, size: CGSize(width: 34, height: 42), cornerRadius: 7)
+                    LibraryDocumentThumbnail(entry: entry, size: CGSize(width: 34, height: 42), cornerRadius: 7,
+                                             pdfVersion: store.build.pdfVersion)
                 } else {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(Color.white)
@@ -537,9 +538,18 @@ private struct FolderRowActions: ViewModifier {
     @State private var showing = false
     @State private var deleting = false
 
+    @ViewBuilder
+    private func row(_ content: Content, url: URL) -> some View {
+        if node.kind == .source, !node.isMissing, url != store.root {
+            content.modifier(SubfileEditorDrag(url: url, store: store))
+        } else {
+            content
+        }
+    }
+
     @ViewBuilder func body(content: Content) -> some View {
         if mode == .folder, store.sidebarMode == .folder, !store.sidebarIsNaming(node), let url = node.url {
-            content
+            row(content, url: url)
                 .overlay(SidebarSecondaryClick {
                     deleting = false
                     showing = true
@@ -551,11 +561,17 @@ private struct FolderRowActions: ViewModifier {
                             SidebarTrashForm(store: store, url: url) { showing = false }
                         } else {
                             VStack(alignment: .leading, spacing: 2) {
-                                if node.kind == .folder {
-                                    action("New Subfile", icon: "doc.badge.plus") {
+                                if node.kind == .source, !node.isMissing,
+                                   url.standardizedFileURL != store.root, !store.isEditingTemplate {
+                                    action("Set as Main File", icon: "scope") {
                                         showing = false
-                                        DispatchQueue.main.async { store.beginSidebarCreation(folder: false, in: url) }
+                                        DispatchQueue.main.async {
+                                            do { try store.switchMainFile(to: url) }
+                                            catch { store.showError("Could Not Switch Main File", error.localizedDescription) }
+                                        }
                                     }
+                                }
+                                if node.kind == .folder {
                                     action("New Folder", icon: "folder.badge.plus") {
                                         showing = false
                                         DispatchQueue.main.async { store.beginSidebarCreation(folder: true, in: url) }

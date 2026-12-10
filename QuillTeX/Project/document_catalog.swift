@@ -43,7 +43,7 @@ enum LibrarySelection: Hashable {
 }
 
 enum LibraryEntryKind: String, Codable {
-    /// A folder-based LaTeX project; `path` is its main .tex file.
+    /// A folder-based LaTeX project with a selectable main .tex file.
     case project
     /// A single local .tex file linked into the library.
     case file
@@ -96,9 +96,14 @@ struct LibraryEntry: Codable, Identifiable, Equatable {
     var updatedAt: Date?
     /// Folder/project creation date on disk, refreshed from disk.
     var createdOnDiskAt: Date?
+    /// The project folder, independent of the main file's location.
+    var projectDirectoryPath: String?
 
     var url: URL { URL(fileURLWithPath: path) }
-    var folderURL: URL { url.deletingLastPathComponent() }
+    var folderURL: URL {
+        projectDirectoryPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? url.deletingLastPathComponent()
+    }
 }
 
 struct LibraryDateGroup: Identifiable {
@@ -162,14 +167,16 @@ enum LibraryDateGrouping {
 enum LibraryPDFLocator {
     static func pdfURL(for entry: LibraryEntry, outputDirectory: String) -> URL? {
         let configured = (outputDirectory as NSString).expandingTildeInPath
+        let sourceFolder = entry.url.deletingLastPathComponent()
         let output = configured.hasPrefix("/")
             ? URL(fileURLWithPath: configured, isDirectory: true)
-            : entry.folderURL.appendingPathComponent(configured.isEmpty ? "." : configured, isDirectory: true)
+            : sourceFolder.appendingPathComponent(configured.isEmpty ? "." : configured, isDirectory: true)
         let fileName = entry.url.deletingPathExtension().lastPathComponent + ".pdf"
-        let candidates = [output.appendingPathComponent(fileName),
-                          entry.folderURL.appendingPathComponent(fileName),
-                          entry.folderURL.deletingLastPathComponent().appendingPathComponent(fileName),
-                          entry.folderURL.appendingPathComponent("build").appendingPathComponent(fileName)]
+        var candidates = [output.appendingPathComponent(fileName), sourceFolder.appendingPathComponent(fileName)]
+        if entry.folderURL.path == sourceFolder.path {
+            candidates.append(sourceFolder.deletingLastPathComponent().appendingPathComponent(fileName))
+        }
+        candidates.append(sourceFolder.appendingPathComponent("build").appendingPathComponent(fileName))
         var seen = Set<String>()
         for candidate in candidates {
             let url = candidate.standardizedFileURL
@@ -269,7 +276,7 @@ final class DocumentCatalog: ObservableObject {
     private func backfillDiskDates() {
         var changed = false
         for index in entries.indices {
-            let metadata = diskMetadata(for: entries[index].url, kind: entries[index].kind)
+            let metadata = diskMetadata(for: entries[index])
             if entries[index].createdOnDiskAt == nil, let created = metadata.createdOnDiskAt {
                 entries[index].createdOnDiskAt = created
                 changed = true
@@ -318,10 +325,10 @@ final class DocumentCatalog: ObservableObject {
         guard storageReadable else { throw CocoaError(.fileReadCorruptFile) }
     }
 
-    private func encodedSnapshot() throws -> Data {
+    private func encodedSnapshot(entries: [LibraryEntry]? = nil) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try encoder.encode(LibrarySnapshot(folders: folders, entries: entries,
+        return try encoder.encode(LibrarySnapshot(folders: folders, entries: entries ?? self.entries,
                                                    unsortedSortOrder: unsortedSortOrder))
     }
 
@@ -393,6 +400,11 @@ final class DocumentCatalog: ObservableObject {
     func entry(forMainFile url: URL) -> LibraryEntry? {
         let path = url.standardizedFileURL.path
         return entries.first { $0.path == path }
+    }
+
+    func project(in directory: URL) -> LibraryEntry? {
+        let path = directory.standardizedFileURL.path
+        return entries.first { $0.kind == .project && $0.folderURL.standardizedFileURL.path == path }
     }
 
     func entries(inFolder id: UUID?) -> [LibraryEntry] {
@@ -522,14 +534,19 @@ final class DocumentCatalog: ObservableObject {
     // MARK: - Mutations
 
     @discardableResult
-    func link(_ url: URL, displayName: String? = nil) throws -> LibraryEntry {
+    func link(_ url: URL, displayName: String? = nil, projectDirectory: URL? = nil) throws -> LibraryEntry {
         try requireReadableStorage()
         let standardized = url.standardizedFileURL
+        if let projectDirectory, let project = project(in: projectDirectory), project.path != standardized.path {
+            return project
+        }
         guard FileManager.default.fileExists(atPath: standardized.path) else {
             throw libraryError("The document could not be found at \(standardized.path).")
         }
-        let kind: LibraryEntryKind = standardized.lastPathComponent == "main.tex" ? .project : .file
-        let name = resolvedDisplayName(displayName, for: standardized, kind: kind)
+        let existing = entry(forMainFile: standardized)
+        let folder = projectDirectory ?? existing?.projectDirectoryPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let kind: LibraryEntryKind = folder != nil || existing?.kind == .project || standardized.lastPathComponent == "main.tex" ? .project : .file
+        let name = resolvedDisplayName(displayName, for: standardized, kind: kind, projectDirectory: folder)
 
         if let index = entries.firstIndex(where: { $0.path == standardized.path }) {
             var entry = entries[index]
@@ -540,7 +557,8 @@ final class DocumentCatalog: ObservableObject {
                 entry.displayName = name
             }
             entry.kind = kind
-            let metadata = diskMetadata(for: standardized, kind: kind)
+            entry.projectDirectoryPath = folder?.standardizedFileURL.path
+            let metadata = diskMetadata(for: entry)
             entry.updatedAt = metadata.updatedAt
             entry.createdOnDiskAt = metadata.createdOnDiskAt
             entries[index] = entry
@@ -549,12 +567,37 @@ final class DocumentCatalog: ObservableObject {
         }
 
         var entry = LibraryEntry(path: standardized.path, displayName: name, kind: kind)
-        let metadata = diskMetadata(for: standardized, kind: kind)
+        entry.projectDirectoryPath = folder?.standardizedFileURL.path
+        let metadata = diskMetadata(for: entry)
         entry.updatedAt = metadata.updatedAt
         entry.createdOnDiskAt = metadata.createdOnDiskAt
         entries.append(entry)
         try persist()
         return entry
+    }
+
+    /// Retarget the existing library item while preserving its organization.
+    func changeMainFile(from previous: URL, to main: URL, in directory: URL) throws {
+        try requireReadableStorage()
+        var next = entries
+        let current = entry(forMainFile: previous) ?? project(in: directory)
+        if let linked = entry(forMainFile: main), linked.id != current?.id {
+            throw libraryError("“\(main.lastPathComponent)” is already linked as a separate library item.")
+        }
+        var entry = current ?? LibraryEntry(path: previous.path, displayName: directory.lastPathComponent)
+        entry.path = main.path
+        entry.kind = .project
+        entry.projectDirectoryPath = directory.standardizedFileURL.path
+        let metadata = diskMetadata(for: entry)
+        entry.updatedAt = metadata.updatedAt
+        entry.createdOnDiskAt = metadata.createdOnDiskAt
+        if let index = next.firstIndex(where: { $0.id == entry.id }) {
+            next[index] = entry
+        } else {
+            next.append(entry)
+        }
+        try encodedSnapshot(entries: next).write(to: storageURL, options: .atomic)
+        entries = next
     }
 
     func touch(_ id: UUID) {
@@ -744,7 +787,7 @@ final class DocumentCatalog: ObservableObject {
         let refreshed = entries.compactMap { entry -> LibraryEntry? in
             guard !isMissing(entry) else { return nil }
             var entry = entry
-            let metadata = diskMetadata(for: entry.url, kind: entry.kind)
+            let metadata = diskMetadata(for: entry)
             if let updated = metadata.updatedAt {
                 entry.updatedAt = updated
             }
@@ -771,20 +814,21 @@ final class DocumentCatalog: ObservableObject {
 
     // MARK: - Helpers
 
-    private func resolvedDisplayName(_ given: String?, for url: URL, kind: LibraryEntryKind) -> String {
+    private func resolvedDisplayName(_ given: String?, for url: URL, kind: LibraryEntryKind,
+                                     projectDirectory: URL?) -> String {
         if let given {
             let trimmed = given.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
         if kind == .project {
-            return url.deletingLastPathComponent().lastPathComponent
+            return (projectDirectory ?? url.deletingLastPathComponent()).lastPathComponent
         }
         return url.deletingPathExtension().lastPathComponent
     }
 
-    private func diskMetadata(for url: URL, kind: LibraryEntryKind) -> (updatedAt: Date?, createdOnDiskAt: Date?) {
-        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-        let createdURL = kind == .project ? url.deletingLastPathComponent() : url
+    private func diskMetadata(for entry: LibraryEntry) -> (updatedAt: Date?, createdOnDiskAt: Date?) {
+        let modified = (try? entry.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let createdURL = entry.kind == .project ? entry.folderURL : entry.url
         let created = (try? createdURL.resourceValues(forKeys: [.creationDateKey]))?.creationDate
         return (modified, created)
     }

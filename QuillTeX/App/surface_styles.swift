@@ -572,22 +572,13 @@ struct QuillDialogBackdrop: View {
 @MainActor
 final class QuillDialogSession {
     fileprivate var code: Int?
-    fileprivate weak var panel: NSWindow?
-    fileprivate var isFinishing = false
 
     func finish(_ code: Int) {
-        guard !isFinishing else { return }
-        isFinishing = true
+        guard self.code == nil else { return }
         self.code = code
-        guard let panel else { return }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            NSApp.stopModal(withCode: NSApplication.ModalResponse(code))
-        } else {
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.12
-                panel.animator().alphaValue = 0
-            }, completionHandler: { NSApp.stopModal(withCode: NSApplication.ModalResponse(code)) })
-        }
+        // A file-monitor callback can hold the main queue inside runModal.
+        // An animation completion on that queue cannot end the modal loop.
+        NSApp.stopModal(withCode: NSApplication.ModalResponse(code))
     }
 }
 
@@ -667,7 +658,6 @@ enum QuillDialog {
             guard primaryEnabled, let primary = actions.first(where: { $0.kind == .primary }) else { return }
             session.finish(primary.code)
         }
-        session.panel = panel
         if let parent = NSApp.keyWindow ?? NSApp.mainWindow {
             panel.setFrame(parent.frame, display: false)
         } else {

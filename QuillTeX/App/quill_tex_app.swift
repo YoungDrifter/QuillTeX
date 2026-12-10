@@ -163,10 +163,10 @@ struct ProjectCommands: Commands {
         for incoming in urls where incoming.isFileURL {
             let url = incoming.standardizedFileURL
             let stores = Self.stores.values.compactMap(\.value)
-            let resolved = try? ProjectStore.resolveMainFile(url)
+            let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            let directory = isFolder ? url : url.deletingLastPathComponent()
             if let existing = stores.first(where: { store in
-                store.projectNamePrompt == nil && ((resolved != nil && store.root == resolved?.url)
-                    || store.documents.contains(where: { $0.url == url }))
+                store.projectNamePrompt == nil && !store.isEditingTemplate && store.directory?.path == directory.path
             }) {
                 existing.requestOpenProject(url)
                 existing.window?.makeKeyAndOrderFront(nil)

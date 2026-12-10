@@ -149,10 +149,11 @@ final class DocumentLibrary: ObservableObject {
                 .map { DocumentTemplate(url: $0) }
         } catch { storageError = error.localizedDescription }
     }
-    func record(_ url: URL) throws {
+    func record(_ url: URL, replacing previous: URL? = nil) throws {
         guard historyReadable else { throw CocoaError(.fileReadCorruptFile) }
         let path = url.standardizedFileURL.path
-        var next = recents.filter { $0.path != path }
+        let previousPath = previous?.standardizedFileURL.path
+        var next = recents.filter { $0.path != path && $0.path != previousPath }
         next.insert(RecentDocument(path: path, openedAt: Date()), at: 0)
         next = Array(next.prefix(20))
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

@@ -256,7 +256,7 @@ final class ProjectStore: ObservableObject {
     @Published var history: [EditorLocation] = []
     @Published var historyPosition = -1
     var activeDocument: SourceDocument? { documents.first { $0.id == activeID } }
-    var directory: URL? { root?.deletingLastPathComponent() }
+    var directory: URL? { sourceDirectory ?? root?.deletingLastPathComponent() }
     var canGoBack: Bool { historyPosition > 0 }
     var canGoForward: Bool { historyPosition >= 0 && historyPosition < history.count - 1 }
     private var accessPromptedFor: URL?
@@ -299,9 +299,7 @@ final class ProjectStore: ObservableObject {
         let slot = buildSlot(for: root)
         guard activeBuildSlot !== slot else { return }
         activeBuildSlot = slot
-        if !slot.controller.status.isRunning, let pdf = slot.controller.pdfURL {
-            observedPDFData = try? Data(contentsOf: pdf)
-        }
+        observedPDFData = slot.controller.pdfURL.flatMap { try? Data(contentsOf: $0) }
         objectWillChange.send()
     }
 
@@ -462,9 +460,9 @@ final class ProjectStore: ObservableObject {
         discardAllBuilds()
         fileMonitor.stop()
     }
-    private func restoreSession(_ state: WorkspaceSession?) {
+    private func restoreSession(_ state: WorkspaceSession?, projectDirectory: URL? = nil) {
         guard let state, state.rootPath == root?.path else { return }
-        if let path = state.sourceDirectoryPath, let root {
+        if projectDirectory == nil, let path = state.sourceDirectoryPath, let root {
             let base = URL(fileURLWithPath: path, isDirectory: true)
             if ProjectIndexer.isWithin(root, directory: base) { sourceDirectory = base }
         }
@@ -679,9 +677,15 @@ final class ProjectStore: ObservableObject {
         }
         let filename = name.lowercased().hasSuffix(".tex") ? name : name + ".tex"
         let url = parent.appendingPathComponent(filename).standardizedFileURL
-        try createSubfile(at: url)
+        guard let directory, ProjectIndexer.isWithin(url, directory: directory) else {
+            throw ProjectError.message("Choose a file inside the current project folder.")
+        }
+        try Data().write(to: url, options: .withoutOverwriting)
+        indexCache.invalidateInventory()
         revealCreationParent(parent)
         selectedNodes[.folder] = "file:" + url.path
+        openSource(url)
+        refreshIndex(immediate: true)
         scheduleSessionSave()
         return url
     }
@@ -705,46 +709,73 @@ final class ProjectStore: ObservableObject {
         return target
     }
 
-    /// Create and link a new child; leave the main document's edits unsaved and
-    /// use its native editor so inserting the reference can be undone normally.
-    func createSubfile(at url: URL) throws {
-        guard let root, let directory, let main = documents.first(where: { $0.url == root }) else {
-            throw ProjectError.message("Open a project before creating a subfile.")
+    /// Insert a reference on its own source line, with the main file's undo history.
+    func insertSubfile(_ url: URL, at offset: Int) throws {
+        guard let root, let directory, let main = activeDocument, main.url == root else {
+            throw ProjectError.message("Open the main file in the editor before inserting a subfile.")
         }
         let url = url.standardizedFileURL
-        guard url.pathExtension.lowercased() == "tex", ProjectIndexer.isWithin(url, directory: directory) else {
-            throw ProjectError.message("Choose a .tex file inside the current project folder.")
+        guard url.resolvingSymlinksInPath() != root.resolvingSymlinksInPath(),
+              url.pathExtension.lowercased() == "tex", ProjectIndexer.isWithin(url, directory: directory),
+              try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw ProjectError.message("Choose an existing subfile inside the current project folder.")
         }
         guard !main.hasMarkedText else {
-            throw ProjectError.message("Finish the current input method composition before creating a subfile.")
+            throw ProjectError.message("Finish the current input method composition before inserting a subfile.")
         }
-        let inputPath = Self.relativeFilePath(to: url, from: directory)
+        guard !includedTeXFiles(from: root, within: directory).contains(url) else {
+            throw ProjectError.message("The main file already includes this file.")
+        }
+        let inputPath = Self.relativeFilePath(to: url, from: root.deletingLastPathComponent())
         guard inputPath.rangeOfCharacter(from: CharacterSet(charactersIn: "%#{}\\\r\n")) == nil else {
-            throw ProjectError.message("Choose a file and folder name without %, #, braces, backslashes or line breaks so LaTeX can include it.")
+            throw ProjectError.message("This path cannot be used in a literal LaTeX input command.")
         }
         let newline = main.text.contains("\r\n") ? "\r\n" : "\n"
-        let rootPath = Self.relativeFilePath(to: root, from: url.deletingLastPathComponent())
-        let source = "% !TeX root = \(rootPath)" + newline + newline
-        try Data(source.utf8).write(to: url, options: .withoutOverwriting)
-        indexCache.invalidateInventory()
-        let offset = ProjectIndexer.matches(#"\\end\s*\{document\}"#, in: ProjectIndexer.masked(main.text)).last?.range.location
-            ?? (main.text as NSString).length
         let ns = main.text as NSString
-        let prefix = offset > 0 && ns.substring(with: NSRange(location: offset - 1, length: 1)) != "\n" ? newline : ""
+        let offset = min(Self.subfileLineOffset(in: ns, at: offset), subfileInsertionEnd)
+        let prefix = offset > 0 && ns.character(at: offset - 1) != 10 && ns.character(at: offset - 1) != 13 ? newline : ""
         let insertion = prefix + "\\input{\(inputPath)}" + newline
-        if let surface = main.editorSurface {
-            surface.textView.undoManager?.beginUndoGrouping()
-            surface.textView.breakUndoCoalescing()
-            surface.textView.insertText(insertion, replacementRange: NSRange(location: offset, length: 0))
-            surface.textView.breakUndoCoalescing()
-            surface.textView.undoManager?.setActionName("Add Subfile")
-            surface.textView.undoManager?.endUndoGrouping()
-        } else {
-            main.text = ns.replacingCharacters(in: NSRange(location: offset, length: 0), with: insertion)
-            edited(main)
-        }
-        openSource(url, offset: (source as NSString).length)
+        applyMetadataText(ns.replacingCharacters(in: NSRange(location: offset, length: 0), with: insertion),
+                          to: main, actionName: "Insert Subfile")
+        if main.editorSurface == nil { edited(main) }
         refreshIndex(immediate: true)
+    }
+
+    var subfileInsertionEnd: Int {
+        guard let text = activeDocument?.text else { return 0 }
+        let ns = text as NSString
+        let end = ProjectIndexer.matches(#"\\end\s*\{document\}"#, in: ProjectIndexer.masked(text)).last
+        return end.map { ns.lineRange(for: $0.range).location } ?? ns.length
+    }
+
+    private static func subfileLineOffset(in text: NSString, at character: Int) -> Int {
+        let position = min(max(character, 0), text.length)
+        return position == text.length ? position : text.lineRange(for: NSRange(location: position, length: 0)).location
+    }
+
+    func previewSubfileInsertion(for url: URL, before end: Int) -> Int? {
+        guard let root, url != root, let main = activeDocument, main.url == root, !main.hasMarkedText,
+              let view = main.editorSurface?.textView, let window = view.window, paneMode != .preview,
+              !isEditingTemplate else { clearSubfileInsertionPreview(); return nil }
+        let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard view.visibleRect.contains(point), let layout = view.layoutManager, let container = view.textContainer else {
+            clearSubfileInsertionPreview()
+            return nil
+        }
+        let local = NSPoint(x: point.x - view.textContainerOrigin.x, y: point.y - view.textContainerOrigin.y)
+        guard local.y >= 0 else { clearSubfileInsertionPreview(); return nil }
+        let glyph = layout.glyphIndex(for: local, in: container)
+        let character = local.y >= layout.usedRect(for: container).maxY || glyph >= layout.numberOfGlyphs
+            ? view.string.utf16.count : layout.characterIndexForGlyph(at: glyph)
+        let offset = min(Self.subfileLineOffset(in: view.string as NSString, at: character), end)
+        view.subfileInsertionOffset = offset
+        return offset
+    }
+
+    func clearSubfileInsertionPreview() {
+        for document in documents where document.editorSurface?.textView.subfileInsertionOffset != nil {
+            document.editorSurface?.textView.subfileInsertionOffset = nil
+        }
     }
 
     /// Only project sources participate; hidden/build folders, application data
@@ -1030,12 +1061,11 @@ final class ProjectStore: ObservableObject {
         if entry.kind == .file {
             QuillToast.shared.show("Opened \(entry.displayName)")
         }
-        requestOpenProject(entry.url, explicitRoot: true, newTab: inNewTab)
+        openProject(entry.url, explicitRoot: true, newTab: inNewTab, maintainRootMetadata: false)
     }
 
     /// Folder action: choose a local .tex or a folder, file the result into this
-    /// library folder and open it. A folder imports all of its main documents;
-    /// subfiles stay grouped with their main file.
+    /// library folder and open it with the selected main file.
     func chooseDocumentForFolder(_ folderID: UUID?) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -1047,7 +1077,9 @@ final class ProjectStore: ObservableObject {
         // Accept both here and reject a non-tex file after the user chooses.
         guard panel.runModal() == .OK, let url = panel.url else { return }
         if Self.directoryExists(url) {
-            importFolder(at: url, into: folderID, assignFolder: true)
+            if let main = chooseRoot(directory: url) {
+                importDocument(at: main, into: folderID, projectDirectory: url)
+            }
         } else {
             importDocument(at: url, into: folderID)
         }
@@ -1059,138 +1091,14 @@ final class ProjectStore: ObservableObject {
             && isDirectory.boolValue
     }
 
-    /// Find the main documents a folder declares through TeX root comments.
-    ///
-    /// A `% !TeX root = …` comment names its project's main file, so a subfile
-    /// identifies its main even when that main has no comment of its own. Files
-    /// without a root comment are not imported on their own: an unrelated folder
-    /// of TeX fragments has no discoverable main document. Build folders, hidden
-    /// files and symlinks leaving the folder are not part of the document set.
-    static func mainDocuments(in folder: URL) -> [URL] {
-        guard let walker = FileManager.default.enumerator(
-            at: folder,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else { return [] }
-        var documents: [URL] = []
-        var seen = Set<URL>()
-        while let item = walker.nextObject() as? URL {
-            if Task.isCancelled { break }
-            let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            if values?.isSymbolicLink == true {
-                walker.skipDescendants()
-                continue
-            }
-            if values?.isDirectory == true {
-                let name = item.lastPathComponent.lowercased()
-                if name == "build" || name == ".build" || name == "node_modules" {
-                    walker.skipDescendants()
-                }
-                continue
-            }
-            guard item.pathExtension.lowercased() == "tex",
-                  let text = try? String(contentsOf: item, encoding: .utf8),
-                  let directive = ProjectIndexer.rootDirective(in: text) else { continue }
-            let path = (directive as NSString).expandingTildeInPath
-            let declared = URL(fileURLWithPath: path, relativeTo: item.deletingLastPathComponent()).standardizedFileURL
-            guard ProjectIndexer.isWithin(declared, directory: folder),
-                  declared.pathExtension.lowercased() == "tex",
-                  FileManager.default.fileExists(atPath: declared.path),
-                  let resolved = try? resolveMainFile(declared).url,
-                  ProjectIndexer.isWithin(resolved, directory: folder),
-                  resolved.pathExtension.lowercased() == "tex",
-                  FileManager.default.fileExists(atPath: resolved.path) else { continue }
-            if seen.insert(resolved).inserted { documents.append(resolved) }
+    /// Open a project and file it under the chosen library category.
+    func importDocument(at url: URL, into folderID: UUID?, projectDirectory: URL? = nil) {
+        let main = url.standardizedFileURL
+        let directory = projectDirectory ?? main.deletingLastPathComponent()
+        guard openFolderProject(main: main, in: directory) else { return }
+        if let entry = catalog?.entry(forMainFile: main) {
+            catalog?.setFolder(entry.id, folderID: folderID)
         }
-        return documents.sorted { lhs, rhs in
-            let lhsMain = lhs.lastPathComponent.lowercased() == "main.tex"
-            let rhsMain = rhs.lastPathComponent.lowercased() == "main.tex"
-            if lhsMain != rhsMain { return lhsMain }
-            return lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
-        }
-    }
-
-    /// Import every main document found in a folder. With `assignFolder` the
-    /// documents are moved into the requested library folder; otherwise their
-    /// existing folder assignment is preserved. The first main document is opened
-    /// in the current tab.
-    @discardableResult
-    func importFolder(at url: URL, into folderID: UUID?, assignFolder: Bool = true,
-                      newTab: Bool = false) -> [LibraryEntry] {
-        let folder = url.standardizedFileURL
-        guard Self.directoryExists(folder) else {
-            importDocument(at: folder, into: folderID)
-            return []
-        }
-        let roots = Self.mainDocuments(in: folder)
-        guard !roots.isEmpty else {
-            showError("No Main File Found",
-                      "“\(folder.lastPathComponent)” does not contain a TeX root comment pointing to an existing main file. Open a file directly, or add % !TeX root = main.tex to the file that includes it.")
-            return []
-        }
-        var imported: [LibraryEntry] = []
-        for root in roots {
-            guard let catalog else {
-                imported.append(LibraryEntry(
-                    path: root.path,
-                    displayName: root.lastPathComponent == "main.tex"
-                        ? root.deletingLastPathComponent().lastPathComponent
-                        : root.deletingPathExtension().lastPathComponent))
-                continue
-            }
-            do {
-                let entry = try catalog.link(root)
-                if assignFolder { catalog.setFolder(entry.id, folderID: folderID) }
-                catalog.touch(entry.id)
-                imported.append(catalog.entry(id: entry.id) ?? entry)
-            } catch {
-                // One unreadable document must not discard the rest of the folder.
-                continue
-            }
-        }
-        guard let first = imported.first else {
-            showError("Could Not Add Documents",
-                      "None of the documents in “\(folder.lastPathComponent)” could be added to the library.")
-            return []
-        }
-        if imported.count == 1 {
-            QuillToast.shared.show("Imported \(first.displayName)")
-            requestOpenProject(first.url, explicitRoot: true, newTab: newTab)
-        } else {
-            // Several independent projects were found. Keep the current document
-            // untouched and let the user pick one from the library.
-            QuillToast.shared.show("Imported \(imported.count) documents from \(folder.lastPathComponent)")
-        }
-        return imported
-    }
-
-    /// Link a local document into the library, move it into `folderID`, and open
-    /// it. Linking first means the filename prompt is skipped; the document is
-    /// already part of the library by the time the project opens.
-    func importDocument(at url: URL, into folderID: UUID?) {
-        let url = url.standardizedFileURL
-        guard url.pathExtension.lowercased() == "tex" else {
-            showError("Choose a LaTeX File", "Select a file with the .tex extension.")
-            return
-        }
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            showError("Document Not Found", "“\(url.lastPathComponent)” could not be found.")
-            return
-        }
-        var linked: LibraryEntry?
-        if let catalog {
-            do {
-                let entry = try catalog.link(url)
-                catalog.setFolder(entry.id, folderID: folderID)
-                catalog.touch(entry.id)
-                linked = catalog.entry(id: entry.id) ?? entry
-            } catch {
-                showError("Could Not Add Document", error.localizedDescription)
-                return
-            }
-        }
-        openLibraryEntry(linked ?? LibraryEntry(path: url.path,
-                                                displayName: url.deletingPathExtension().lastPathComponent))
     }
 
     // MARK: - Tabs and the library surface
@@ -1641,7 +1549,7 @@ final class ProjectStore: ObservableObject {
         prepareToLeaveCurrentTab()
         // A document tab identifies a workspace root, even when two main files
         // share a directory and one already appears in the other's buffers.
-        return openProject(path, explicitRoot: true, asTemplate: asTemplate)
+        return openProject(path, explicitRoot: true, asTemplate: asTemplate, maintainRootMetadata: false)
     }
 
     /// Reorder a non-home tab among the scrollable tabs. The home tab is pinned
@@ -1845,47 +1753,79 @@ final class ProjectStore: ObservableObject {
             panel.message = "Choose a LaTeX file, or a folder of LaTeX documents."
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        if folder {
-            openFolder(url)
-        } else if Self.directoryExists(url) {
-            // A folder imports its main documents; subfiles are not separate entries.
-            importFolder(at: url, into: nil, assignFolder: false, newTab: newTab)
-        } else if url.pathExtension.lowercased() == "tex" {
-            requestOpenProject(url, newTab: newTab)
-        } else {
-            showError("Choose a LaTeX File", "Select a .tex file, or a folder of LaTeX documents.")
+        requestOpenProject(url, newTab: newTab)
+    }
+
+    func openFolder(_ url: URL, newTab: Bool = false) {
+        guard let main = chooseRoot(directory: url) else { return }
+        requestOpenProject(main, newTab: newTab, projectDirectory: url)
+    }
+
+    /// Direct opens use the selected file as Main. A folder is opened only
+    /// after the user chooses one of its TeX files.
+    func requestOpenProject(_ incoming: URL, newTab: Bool = false, projectDirectory: URL? = nil) {
+        let incoming = incoming.standardizedFileURL
+        if Self.directoryExists(incoming) {
+            openFolder(incoming, newTab: newTab)
+            return
         }
-    }
-    /// Adopt an existing folder as the project: use its `main.tex`, or ask which file
-    /// is the main one. Used by the breadcrumb's parent-folder menu.
-    func openFolder(_ url: URL) {
-        let candidate = url.appendingPathComponent("main.tex")
-        if FileManager.default.fileExists(atPath: candidate.path) { requestOpenProject(candidate) }
-        else if let selected = chooseRoot(directory: url) { requestOpenProject(selected, explicitRoot: true) }
-    }
-    /// User-initiated opens name the project. Tab activation and recovery open it directly.
-    func requestOpenProject(_ incoming: URL, explicitRoot: Bool = false, newTab: Bool = false) {
-        let main = explicitRoot ? incoming : (try? Self.resolveMainFile(incoming).url) ?? incoming
-        if catalog?.entry(forMainFile: main) != nil {
-            openProject(incoming, explicitRoot: explicitRoot, newTab: newTab)
+        let directory = (projectDirectory ?? incoming.deletingLastPathComponent()).standardizedFileURL
+        guard incoming.pathExtension.lowercased() == "tex",
+              ProjectIndexer.isWithin(incoming, directory: directory) else {
+            showError("Choose a LaTeX File", "Select a .tex file inside the project folder.")
+            return
+        }
+        if catalog?.project(in: directory) != nil || catalog?.entry(forMainFile: incoming) != nil {
+            openFolderProject(main: incoming, in: directory, newTab: newTab)
             return
         }
         projectNamePrompt = QuillPromptRequest(
             title: "Open Project",
-            message: main.deletingLastPathComponent().path,
+            message: directory.path,
             initial: incoming.deletingPathExtension().lastPathComponent,
             placeholder: "Project Name",
             confirmTitle: "Open"
         ) { [weak self] name in
             guard let name else { return }
-            self?.openProject(incoming, explicitRoot: explicitRoot, projectName: name, newTab: newTab)
+            self?.openFolderProject(main: incoming, in: directory, newTab: newTab, projectName: name)
+        }
+    }
+
+    @discardableResult
+    private func openFolderProject(main: URL, in directory: URL, newTab: Bool = false,
+                                   projectName: String? = nil) -> Bool {
+        guard main.pathExtension.lowercased() == "tex",
+              ProjectIndexer.isWithin(main, directory: directory) else {
+            showError("Choose a LaTeX File", "Select a .tex file inside the project folder.")
+            return false
+        }
+        let currentMain = catalog?.project(in: directory)?.url
+            ?? (self.directory?.path == directory.path && !isEditingTemplate ? root : nil)
+        guard let currentMain, currentMain != main else {
+            return openProject(main, explicitRoot: true, projectName: projectName, newTab: newTab,
+                               projectDirectory: directory, maintainRootMetadata: false)
+        }
+        do {
+            let currentTab = activeTabIndex.map { tabs[$0] }
+            if !newTab, root == currentMain, currentTab?.path == currentMain {
+                return try switchMainFile(to: main)
+            }
+            _ = try String(contentsOf: main, encoding: .utf8)
+            guard openProject(currentMain, explicitRoot: true, newTab: newTab,
+                              projectDirectory: directory, maintainRootMetadata: false) else { return false }
+            return try switchMainFile(to: main)
+        } catch {
+            showError("Could Not Switch Main File", error.localizedDescription)
+            return false
         }
     }
 
     private func chooseRoot(directory: URL) -> URL? {
-        let panel = NSOpenPanel(); panel.directoryURL = directory
+        let panel = NSOpenPanel()
+        panel.directoryURL = directory
         panel.allowedContentTypes = [UTType(filenameExtension: "tex") ?? .plainText]
-        panel.message = "Choose the main .tex file."; panel.prompt = "Open Project"
+        panel.message = "Choose the main .tex file in “\(directory.lastPathComponent)”."
+        panel.prompt = "Open Project"
         return panel.runModal() == .OK ? panel.url : nil
     }
     // MARK: - Folder access
@@ -1971,8 +1911,8 @@ final class ProjectStore: ObservableObject {
         }
     }
 
-    /// The main file is fixed for this workspace. Opening another project uses
-    /// the restoration path to configure a separate workspace root.
+    /// Set up a workspace when opening it. Main changes in an established
+    /// project go through switchMainFile so its library link and drafts follow.
     func selectMainFile(_ incoming: URL) throws {
         let main = incoming.standardizedFileURL
         guard root == nil || root == main || restoringSession else {
@@ -1986,33 +1926,74 @@ final class ProjectStore: ObservableObject {
         if let existing = documents.first(where: { $0.url == main }) { document = existing }
         else { document = SourceDocument(url: main, text: try String(contentsOf: main, encoding: .utf8)) }
         if root == main { activate(document); return }
+        applyMainFile(document, preservingProject: false)
+        if !openingTemplate { recordMainFile(main) }
+        sidebarPage = openingTemplate ? .library : .structure
+        scheduleSessionSave()
+    }
+
+    @discardableResult
+    func switchMainFile(to url: URL) throws -> Bool {
+        guard let previous = root, let directory, !isEditingTemplate else { return false }
+        let main = url.standardizedFileURL
+        guard previous != main, commitSidebarNameEdit() else { return false }
+        guard main.pathExtension.lowercased() == "tex",
+              ProjectIndexer.isWithin(main, directory: directory),
+              try main.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw ProjectError.message("Choose an existing TeX file in this project.")
+        }
+        guard !documents.contains(where: { $0.hasMarkedText }) else {
+            throw ProjectError.message("Finish the current input method composition before switching the main file.")
+        }
+        let document = try documents.first(where: { $0.url == main })
+            ?? SourceDocument(url: main, text: String(contentsOf: main, encoding: .utf8))
+
+        try catalog?.changeMainFile(from: previous, to: main, in: directory)
+        for index in tabs.indices where !tabs[index].isTemplate && tabs[index].path == previous {
+            tabs[index].path = main
+        }
+        applyMainFile(document, preservingProject: true)
+        if let catalog { updateProjectTitles(from: catalog.entries) }
+        discardBuild(for: previous)
+        recordMainFile(main, replacing: previous)
+        retiredSessionRoots.insert(previous)
+        persistSession(force: true)
+        sessionStore.flush()
+        return true
+    }
+
+    private func recordMainFile(_ main: URL, replacing previous: URL? = nil) {
+        do { try library.record(main, replacing: previous) }
+        catch { showError("History Not Saved", error.localizedDescription) }
+    }
+
+    private func applyMainFile(_ document: SourceDocument, preservingProject: Bool) {
+        let main = document.url
         rememberCurrentLocation()
         indexTask?.cancel(); indexWorker?.cancel(); generation += 1; isIndexing = false
         syncTask?.cancel(); syncStatusMessage = nil; pdfReadingState = nil
         autoCompileTask?.cancel()
-        // The outgoing project keeps its own controller and any running compile.
+        includePromotionTask?.cancel()
+        pendingRootDirectives.removeAll()
         activateBuild(for: main)
         root = main
         documents = [document] + documents.filter { $0.id != document.id }
         previewIsOutdated = previewIsOutdated || documents.contains { $0.isDirty }
         activeID = document.id
-        index = ProjectIndex(); expandedNodes = []; selectedNodes = [:]; selectedFolder = nil; folderExpansionOrder = []
+        if preservingProject {
+            index = ProjectIndex(folders: index.folders, texFiles: index.texFiles)
+            selectedNodes[.structure] = nil
+            selectedNodes[.tex] = nil
+        } else {
+            index = ProjectIndex(); expandedNodes = []; selectedNodes = [:]; selectedFolder = nil; folderExpansionOrder = []
+        }
         window?.title = "QuillTeX — \(projectTitle(for: main))"
         window?.representedURL = main
         window?.isDocumentEdited = documents.contains { $0.isDirty }
+        for document in documents { document.editorSurface?.updateDiagnostics(build.diagnostics) }
         verifyFolderAccess()
         refreshIndex(immediate: true)
         if build.pdfURL == nil, !build.status.isRunning { adoptExistingPDF() }
-        if !restoringSession, !openingTemplate { maintainProjectRootDirectives(replacingExisting: false) }
-        if !openingTemplate {
-            do { try library.record(main) } catch { showError("History Not Saved", error.localizedDescription) }
-        }
-        if !restoringSession, !openingTemplate, let catalog, let entry = try? catalog.link(main) {
-            catalog.touch(entry.id)
-        }
-        sidebarPage = openingTemplate ? .library : .structure
-        if !restoringSession { persistSession(force: true); sessionStore.flush() }
-        scheduleSessionSave()
     }
 
     /// Open a document or project as this window's workspace. Opening another tab
@@ -2024,7 +2005,8 @@ final class ProjectStore: ObservableObject {
     @discardableResult
     func openProject(_ incoming: URL, explicitRoot: Bool = false, closeIntent: Bool = false,
                      asTemplate: Bool = false, projectName: String? = nil,
-                     newTab: Bool = false) -> Bool {
+                     newTab: Bool = false, projectDirectory: URL? = nil,
+                     maintainRootMetadata: Bool = true) -> Bool {
         guard commitSidebarNameEdit() else { return false }
         let incoming = incoming.standardizedFileURL
         let outgoingRoot = root?.standardizedFileURL
@@ -2036,6 +2018,10 @@ final class ProjectStore: ObservableObject {
                 && sessionStore.load(root: incoming)?.documents.contains(where: { $0.path == incoming.path && $0.draft != nil }) == true
             let resolution = explicitRoot || recoverableMain ? MainFileResolution(url: incoming, warning: nil) : try Self.resolveMainFile(incoming)
             let main = resolution.url
+            let entry = openingTemplate ? nil : catalog?.entry(forMainFile: main)
+            let projectFolder = projectDirectory ?? entry?.projectDirectoryPath.map {
+                URL(fileURLWithPath: $0, isDirectory: true)
+            }
             if root == main {
                 openSource(incoming)
             } else {
@@ -2057,8 +2043,8 @@ final class ProjectStore: ObservableObject {
                 restoringSession = true
                 defer { restoringSession = false; scheduleSessionSave() }
                 sessionClosed = false
-                sourceDirectory = main.deletingLastPathComponent()
-                if ProjectIndexer.isWithin(main, directory: incoming.deletingLastPathComponent()) {
+                sourceDirectory = projectFolder ?? main.deletingLastPathComponent()
+                if projectFolder == nil, ProjectIndexer.isWithin(main, directory: incoming.deletingLastPathComponent()) {
                     sourceDirectory = incoming.deletingLastPathComponent()
                 }
                 recoveryMessage = nil
@@ -2067,14 +2053,15 @@ final class ProjectStore: ObservableObject {
                 editorFraction = 0.5
                 try selectMainFile(main)
                 history = [EditorLocation(url: main, offset: 0)]; historyPosition = 0
-                restoreSession(savedSession)
+                restoreSession(savedSession, projectDirectory: projectFolder)
                 if incoming != main { openSource(incoming) }
             }
-            if !openingTemplate { maintainProjectRootDirectives(replacingExisting: false) }
+            if let projectFolder { sourceDirectory = projectFolder }
+            if !openingTemplate, maintainRootMetadata { maintainProjectRootDirectives(replacingExisting: false) }
             if let warning = resolution.warning { showError("Main File Directive", warning) }
             if !openingTemplate, let catalog {
                 do {
-                    let entry = try catalog.link(main, displayName: projectName)
+                    let entry = try catalog.link(main, displayName: projectName, projectDirectory: projectFolder)
                     catalog.touch(entry.id)
                 } catch {
                     if projectName != nil { showError("Project Name Not Saved", error.localizedDescription) }
@@ -2238,7 +2225,7 @@ final class ProjectStore: ObservableObject {
         guard let pdf = build.pdfURL else { syncStatusMessage = "Build the PDF first"; return }
         guard let synctex = BuildSettings.shared.synctexPath else { syncStatusMessage = "SyncTeX tool not configured"; return }
         syncTask?.cancel(); syncStatusMessage = "Locating source…"
-        let main = root, version = build.pdfVersion, sourceDirectory = directory
+        let main = root, version = build.pdfVersion, sourceDirectory = root?.deletingLastPathComponent()
         syncTask = Task { [weak self] in
             do {
                 let found = try await SyncTeXService.inverse(page: page, x: point.x, y: point.y, pdf: pdf, executable: synctex, sourceDirectory: sourceDirectory)
@@ -2306,9 +2293,8 @@ final class ProjectStore: ObservableObject {
         }
     }
 
-    /// Source files in the last indexed include graph. Editing one of them can add
-    /// another include even though it is not the main file.
-    private var indexedSourceURLs: Set<URL> {
+    /// Source files included by the current main file in the last index.
+    var indexedSourceURLs: Set<URL> {
         func collect(_ nodes: [NavigationNode], into urls: inout Set<URL>) {
             for node in nodes {
                 if node.kind == .source, let url = node.url { urls.insert(url.standardizedFileURL) }
@@ -2369,7 +2355,7 @@ final class ProjectStore: ObservableObject {
         if root == oldURL {
             root = destination
             migrateBuildSlot(from: oldURL, to: destination)
-            try? library.record(destination)
+            try? library.record(destination, replacing: oldURL)
             renameBuildArtifacts(from: oldURL, to: destination)
         }
         updateFileMonitoring()
@@ -2399,7 +2385,7 @@ final class ProjectStore: ObservableObject {
         if let entry {
             do {
                 try catalog?.relocate(entry.id, to: new.standardizedFileURL.path,
-                    displayName: entry.displayName == oldStem ? new.deletingPathExtension().lastPathComponent : nil)
+                    displayName: entry.kind == .file && entry.displayName == oldStem ? new.deletingPathExtension().lastPathComponent : nil)
             } catch { recoveryMessage = "The file was renamed, but its library location could not be saved: " + error.localizedDescription }
         }
         // A background tab's drafts live in its session file. Renaming that main
@@ -2478,7 +2464,7 @@ final class ProjectStore: ObservableObject {
         if root == url {
             root = destination
             migrateBuildSlot(from: url, to: destination)
-            try? library.record(destination)
+            try? library.record(destination, replacing: url)
             window?.representedURL = destination
             renameBuildArtifacts(from: url, to: destination)
         }
@@ -2777,7 +2763,7 @@ final class ProjectStore: ObservableObject {
     var buildOutputDirectory: URL {
         let configured = (BuildSettings.shared.outputDirectory as NSString).expandingTildeInPath
         if configured.hasPrefix("/") { return URL(fileURLWithPath: configured) }
-        let base = directory ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let base = root?.deletingLastPathComponent() ?? URL(fileURLWithPath: NSTemporaryDirectory())
         if configured.isEmpty || configured == "." { return base }
         return base.appendingPathComponent(configured)
     }
@@ -2844,6 +2830,7 @@ final class ProjectStore: ObservableObject {
         indexTask?.cancel(); indexWorker?.cancel(); generation += 1
         let token = generation
         guard let root else { return }
+        let projectDirectory = directory
         let snapshots = Dictionary(uniqueKeysWithValues: documents.map { ($0.url, $0.text) })
         indexTask = Task { [weak self] in
             if !immediate { try? await Task.sleep(for: .milliseconds(500)) }
@@ -2851,7 +2838,10 @@ final class ProjectStore: ObservableObject {
             self?.isIndexing = true
             guard let self else { return }
             let cache = self.indexCache
-            let worker = Task.detached(priority: .userInitiated) { ProjectIndexer(root: root, overrides: snapshots, cache: cache).build() }
+            let worker = Task.detached(priority: .userInitiated) {
+                ProjectIndexer(root: root, overrides: snapshots, cache: cache,
+                               projectDirectory: projectDirectory).build()
+            }
             self.indexWorker = worker
             let result = await worker.value
             guard !Task.isCancelled, token == self.generation else { return }

@@ -892,18 +892,22 @@ struct EditorBehaviorTests {
         }
         let beforeCreate = doc.text
         let diskBeforeCreate = try String(contentsOf: root, encoding: .utf8)
-        try store.createSubfile(at: newChild)
-        check(store.root == root && store.activeDocument?.url == newChild, "new subfile opens inside the existing project")
-        check(try! String(contentsOf: newChild, encoding: .utf8) == "% !TeX root = ../../main.tex\r\n\r\n", "nested subfile points to the main file and preserves line endings")
-        check(doc.text.contains("\\input{chapters/中文 文件夹/new.tex}\r\n\\end{document}"), "new subfile is linked before end document")
-        check(try! String(contentsOf: root, encoding: .utf8) == diskBeforeCreate, "creating a subfile preserves unsaved main-file changes")
+        try store.createTeXFile(named: "new", in: subfolder)
+        check(store.root == root && store.activeDocument?.url == newChild, "a new TeX file opens inside the existing project")
+        check(try! Data(contentsOf: newChild).isEmpty && doc.text == beforeCreate, "file creation leaves the new file blank and preserves the main buffer")
+        store.openSource(root)
+        let dropOffset = ProjectStore.offset(ofLine: 3, in: beforeCreate)
+        try store.insertSubfile(newChild, at: dropOffset + 1)
+        check(doc.text == (beforeCreate as NSString).replacingCharacters(in: NSRange(location: dropOffset, length: 0),
+                with: "\\input{chapters/中文 文件夹/new.tex}\r\n"), "a drop inserts a relative input on the chosen source line and preserves CRLF")
+        check(try! String(contentsOf: root, encoding: .utf8) == diskBeforeCreate, "inserting a file preserves unsaved main-file changes")
         let createdIndex = ProjectIndexer(root: root, overrides: [root: doc.text]).build()
         check(createdIndex.subfiles.contains { $0.url == newChild }, "created subfile appears in Subfiles")
         let linkedText = doc.text
-        do { try store.createSubfile(at: newChild); fatalError("overwriting an existing file was allowed") }
-        catch { check(doc.text == linkedText, "existing subfile is not overwritten or linked twice") }
-        do { try store.createSubfile(at: directory.deletingLastPathComponent().appendingPathComponent("outside.tex")); fatalError("outside project creation was allowed") }
-        catch { check(doc.text == linkedText, "out-of-project creation leaves the main file alone") }
+        do { try store.insertSubfile(newChild, at: dropOffset); fatalError("inserting a duplicate reference was allowed") }
+        catch { check(doc.text == linkedText, "an existing include is not inserted twice") }
+        do { try store.insertSubfile(directory.deletingLastPathComponent().appendingPathComponent("outside.tex"), at: dropOffset); fatalError("outside project insertion was allowed") }
+        catch { check(doc.text == linkedText, "out-of-project insertion leaves the main file alone") }
         surface.textView.undoManager?.undo()
         check(doc.text == beforeCreate, "inserting the new subfile reference can be undone")
         store.openSource(root)
@@ -986,7 +990,7 @@ struct EditorBehaviorTests {
         tabDocA.text += "\nUnsaved tab A draft\n"
         tabDocA.selection = NSRange(location: 4, length: 2)
         check(tabDocA.isDirty, "tab A holds unsaved edits")
-        tabStore.openLibraryEntry(LibraryEntry(path: documentB.standardizedFileURL.path, displayName: "B"))
+        tabStore.requestOpenProject(documentB)
         check(tabStore.projectNamePrompt?.initial == "main", "opening a new project suggests the source filename")
         let canceledOpen = tabStore.projectNamePrompt
         tabStore.projectNamePrompt = nil
@@ -1216,83 +1220,27 @@ struct EditorBehaviorTests {
         check(inPlaceCatalog.entry(forMainFile: importedDocument)?.folderID == importFolder.id,
               "folder import moves an existing document into the target folder")
 
-        // Choosing a folder imports the main documents its TeX root comments
-        // declare; comment-less files (even with a document class) are skipped.
+        // The file chooser hands the selected main and its project folder to the import.
         let folderImportBase = inPlaceBase.appendingPathComponent("Folder Import", isDirectory: true)
-        let folderChaptersDirectory = folderImportBase.appendingPathComponent("chapters", isDirectory: true)
         let folderNestedDirectory = folderImportBase.appendingPathComponent("nested", isDirectory: true)
-        let folderBuildDirectory = folderImportBase.appendingPathComponent("build", isDirectory: true)
-        for directory in [folderImportBase, folderChaptersDirectory, folderNestedDirectory, folderBuildDirectory] {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
+        try FileManager.default.createDirectory(at: folderNestedDirectory, withIntermediateDirectories: true)
         let folderMain = folderImportBase.appendingPathComponent("main.tex")
         let folderSecond = folderNestedDirectory.appendingPathComponent("second.tex")
-        let folderChapter = folderChaptersDirectory.appendingPathComponent("chapter.tex")
-        let folderBuild = folderBuildDirectory.appendingPathComponent("generated.tex")
-        let folderHidden = folderImportBase.appendingPathComponent(".hidden.tex")
-        let folderSubfile = folderImportBase.appendingPathComponent("subfile.tex")
-        let folderSecondChild = folderNestedDirectory.appendingPathComponent("second-child.tex")
-        let folderOrphan = folderImportBase.appendingPathComponent("orphan.tex")
-        try "\\documentclass{article}\n\\begin{document}\n\\input{chapters/chapter}\n\\end{document}\n"
-            .write(to: folderMain, atomically: true, encoding: .utf8)
-        try "\\documentclass{article}\n\\begin{document}\nSecond\n\\end{document}\n"
-            .write(to: folderSecond, atomically: true, encoding: .utf8)
-        try "Chapter body without a document class.\n"
-            .write(to: folderChapter, atomically: true, encoding: .utf8)
-        try "\\documentclass{article}\n\\begin{document}\nGenerated\n\\end{document}\n"
-            .write(to: folderBuild, atomically: true, encoding: .utf8)
-        try "\\documentclass{article}\n\\begin{document}\nHidden\n\\end{document}\n"
-            .write(to: folderHidden, atomically: true, encoding: .utf8)
-        try "% !TeX root = main.tex\n\\documentclass{subfiles}\n\\begin{document}\nSub\n\\end{document}\n"
-            .write(to: folderSubfile, atomically: true, encoding: .utf8)
-        try "% !TeX root = second.tex\n\\section{Second}\n"
-            .write(to: folderSecondChild, atomically: true, encoding: .utf8)
-        try "\\documentclass{article}\n\\begin{document}\nUnreferenced\n\\end{document}\n"
-            .write(to: folderOrphan, atomically: true, encoding: .utf8)
-        let rootBeforeFolderImport = inPlaceStore.root
-        let folderImported = inPlaceStore.importFolder(at: folderImportBase, into: importFolder.id)
-        check(folderImported.map { $0.url.lastPathComponent } == ["main.tex", "second.tex"],
-              "folder import keeps one entry per main document declared by a root comment")
-        let folderCatalogNames = inPlaceCatalog.entries
-            .filter { $0.path.hasPrefix(folderImportBase.path + "/") }
-            .map { URL(fileURLWithPath: $0.path).lastPathComponent }
-            .sorted()
-        check(folderCatalogNames == ["main.tex", "second.tex"],
-              "folder import skips subfiles, comment-less files, hidden files and build folders")
-        let folderMainOnDisk = try String(contentsOf: folderMain, encoding: .utf8)
-        check(folderMainOnDisk.hasPrefix("\\documentclass{article}"),
-              "importing a folder does not write root comments before the main file is opened")
-        check(folderImported.allSatisfy { $0.folderID == importFolder.id },
-              "folder import files every imported document into the target folder")
-        check(inPlaceStore.root == rootBeforeFolderImport && inPlaceStore.projectNamePrompt == nil,
-              "multiple main documents are imported without replacing the open document")
-        inPlaceCatalog.setFolder(inPlaceCatalog.entry(forMainFile: folderSecond)!.id, folderID: nil)
-        inPlaceStore.importFolder(at: folderImportBase, into: nil, assignFolder: false)
-        check(inPlaceCatalog.entry(forMainFile: folderMain)?.folderID == importFolder.id
-            && inPlaceCatalog.entry(forMainFile: folderSecond)?.folderID == nil,
-              "opening a folder without a target keeps each document's existing library folder")
-
-        let singleFolderBase = inPlaceBase.appendingPathComponent("Single Folder", isDirectory: true)
-        try FileManager.default.createDirectory(at: singleFolderBase, withIntermediateDirectories: true)
-        let singleMain = singleFolderBase.appendingPathComponent("single.tex")
-        try "% !TeX root = single.tex\n\\documentclass{article}\n\\begin{document}\nSingle\n\\end{document}\n"
-            .write(to: singleMain, atomically: true, encoding: .utf8)
-        let singleImported = inPlaceStore.importFolder(at: singleFolderBase, into: importFolder.id)
-        check(singleImported.count == 1 && singleImported[0].folderID == importFolder.id,
-              "a folder with one declared main document imports it into the target folder")
-        check(inPlaceStore.root == singleMain.standardizedFileURL && inPlaceStore.projectNamePrompt == nil,
-              "a single main document is opened without a naming prompt")
-
-        let unmarkedFolderBase = inPlaceBase.appendingPathComponent("Unmarked Folder", isDirectory: true)
-        try FileManager.default.createDirectory(at: unmarkedFolderBase, withIntermediateDirectories: true)
-        try "\\documentclass{article}\n\\begin{document}\nUnmarked\n\\end{document}\n"
-            .write(to: unmarkedFolderBase.appendingPathComponent("unmarked.tex"), atomically: true, encoding: .utf8)
-        var unmarkedErrors: [String] = []
-        inPlaceStore.errorAlertHandler = { title, _ in unmarkedErrors.append(title) }
-        let unmarkedImported = inPlaceStore.importFolder(at: unmarkedFolderBase, into: importFolder.id)
-        check(unmarkedImported.isEmpty && unmarkedErrors == ["No Main File Found"],
-              "a folder without any root comment reports that no main file was found")
-        inPlaceStore.errorAlertHandler = nil
+        try "\\section{First}".write(to: folderMain, atomically: true, encoding: .utf8)
+        let secondSource = "% !TeX root = ../main.tex\n\\section{Second}"
+        try secondSource.write(to: folderSecond, atomically: true, encoding: .utf8)
+        inPlaceStore.importDocument(at: folderMain, into: importFolder.id, projectDirectory: folderImportBase)
+        let project = inPlaceCatalog.entry(forMainFile: folderMain)!
+        check(project.folderID == importFolder.id && project.folderURL.path == folderImportBase.path,
+              "a selected folder becomes a single library project in the target category")
+        inPlaceStore.importDocument(at: folderSecond, into: importFolder.id, projectDirectory: folderImportBase)
+        let selected = inPlaceCatalog.entry(id: project.id)
+        check(selected?.url == folderSecond && selected?.folderURL.path == folderImportBase.path,
+              "choosing another file in the folder reuses the library project")
+        check(inPlaceCatalog.entry(forMainFile: folderMain) == nil && inPlaceStore.root == folderSecond,
+              "the selected file becomes Main even when its TeX root comment points elsewhere")
+        let selectedSource = try String(contentsOf: folderSecond, encoding: .utf8)
+        check(selectedSource == secondSource, "choosing the main file preserves source comments")
         inPlaceStore.finishClosing()
 
         // MARK: Library sidebar expansion persistence

@@ -137,6 +137,7 @@ struct ProjectIndexer {
     let root: URL
     let overrides: [URL: String]
     var cache: ProjectIndexCache? = nil
+    var projectDirectory: URL? = nil
     private var directory: URL { root.deletingLastPathComponent() }
 
     static func isWithin(_ url: URL, directory: URL) -> Bool {
@@ -564,6 +565,7 @@ struct ProjectIndexer {
         result.structure.append(NavigationNode(id: "tables", title: "Tables", kind: .group, children: tables, count: tables.count))
         result.figures = figures
         result.tables = tables
+        let inventoryDirectory = projectDirectory ?? directory
         var seenDirectories = Set<URL>()
         func folder(_ url: URL) -> NavigationNode {
             var node = NavigationNode(id: "folder:\(url.path)", title: url.lastPathComponent, kind: .folder, url: url)
@@ -580,7 +582,7 @@ struct ProjectIndexer {
                 // than /private/tmp) consistent with open buffer identities.
                 let child = url.appendingPathComponent(entry.lastPathComponent)
                 if Task.isCancelled { break }
-                guard child.lastPathComponent != "build", Self.isWithin(child, directory: directory) else { continue }
+                guard child.lastPathComponent != "build", Self.isWithin(child, directory: inventoryDirectory) else { continue }
                 let isDirectory = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
                 if isDirectory { node.children.append(folder(child)) }
                 else {
@@ -591,19 +593,19 @@ struct ProjectIndexer {
             }
             return node
         }
-        if let inventory = cache?.inventory(for: directory) {
+        if let inventory = cache?.inventory(for: inventoryDirectory) {
             result.folders = inventory.folders
             result.texFiles = inventory.texFiles
         } else {
-            result.folders = [folder(directory)]
-            cache?.storeInventory(directory: directory, folders: result.folders, texFiles: result.texFiles)
+            result.folders = [folder(inventoryDirectory)]
+            cache?.storeInventory(directory: inventoryDirectory, folders: result.folders, texFiles: result.texFiles)
         }
         result.labels = labels.map(\.title).sorted()
         // Citation keys, so \cite{...} can complete. Bounded to the project folder and
         // skipped when the folder is somewhere huge like the home directory.
         let home = NSHomeDirectory()
-        if directory.path != "/" && directory.path != home,
-           let walker = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil,
+        if inventoryDirectory.path != "/" && inventoryDirectory.path != home,
+           let walker = FileManager.default.enumerator(at: inventoryDirectory, includingPropertiesForKeys: nil,
                                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
             var found: [String] = []
             var seenFiles = 0

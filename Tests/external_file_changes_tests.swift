@@ -65,6 +65,7 @@ struct ExternalFileChangesTests {
         try "Chosen external version".write(to: child, atomically: true, encoding: .utf8)
         wait { other.text == "Chosen external version" }
         check(!other.isDirty && decisions == 2, "a later conflict offers the choice again")
+        check(surface.textView.string == "Chosen external version", "choosing external reloads the visible editor")
         other.text = "Converged contents"
         try other.text.write(to: child, atomically: true, encoding: .utf8)
         wait { !other.isDirty }
@@ -112,6 +113,29 @@ struct ExternalFileChangesTests {
         store.checkExternalChanges()
         wait { main.text == "First tab changed during prompt" }
         check(other.text == "Second tab external", "changes arriving during another tab's prompt are not lost")
+
+        // Exercise the real dialog from the file monitor's main-queue callback.
+        store.externalChangeDecision = nil
+        other.text = "Keep local through dialog"
+        let dialogExternal = "External edit shown in dialog"
+        let dismiss = Timer(timeInterval: 0.05, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard let panel = NSApp.modalWindow else { return }
+                timer.invalidate()
+                panel.cancelOperation(nil)
+            }
+        }
+        RunLoop.main.add(dismiss, forMode: .modalPanel)
+        // Unwind a stuck modal so the regression fails instead of hanging the suite.
+        let timeout = Timer(timeInterval: 3, repeats: false) { _ in
+            MainActor.assumeIsolated { NSApp.stopModal() }
+        }
+        RunLoop.main.add(timeout, forMode: .modalPanel)
+        try dialogExternal.write(to: child, atomically: true, encoding: .utf8)
+        wait { other.diskText == dialogExternal }
+        check(!dismiss.isValid && timeout.isValid, "dismissing the external-change dialog promptly exits its modal loop")
+        timeout.invalidate()
+        check(other.text == "Keep local through dialog" && other.isDirty, "dismissing preserves local edits")
 
         func pdf(_ color: NSColor) -> Data {
             let image = NSImage(size: NSSize(width: 200, height: 300))

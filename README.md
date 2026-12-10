@@ -6,24 +6,24 @@
 
 一个克制的原生 macOS LaTeX 编辑器，让源码、工程结构与 PDF 成稿在同一个工作区中保持联系。
 
-**Version 2.2.4** · macOS 14+ · Apple Silicon
+**Version 2.3.0** · macOS 14+ · Apple Silicon
 
-[下载 2.2.4](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.4)
+[下载 2.3.0](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.3.0)
 
-![QuillTeX · 文档库](docs/demo/document-library.png)
+![QuillTeX · 文档库](docs/icon/library.png)
 
-![QuillTeX · 写作工作区](docs/demo/writing-workspace.png)
+![QuillTeX · 写作工作区](docs/icon/screenshot.png)
 
 ## 功能
 
-- 本地文档库自动收录打开的 `.tex`，可按文件夹、Star 和搜索整理；提供列表与 PDF 卡片视图，支持日期属性与排序方向切换，右键可把已编译 PDF 导出到指定目录；文件夹可自定义颜色，新建时选择或通过右键菜单修改；Open Document 可选择一个 `.tex` 或整个文件夹，文件夹按 `% !TeX root` 注释识别并导入主文档，subfiles 跟随主文档只计为一个文稿；没有 root 注释的文件夹会提示未找到主文件。
+- 文稿库以项目文件夹为单位，可按分类文件夹、Star 和搜索整理，提供列表与 PDF 卡片视图，支持按日期排序和导出 PDF。直接打开 `.tex` 时以所在文件夹为项目、所选文件为主文件。直接打开文件夹时先选择主文件，文稿库卡片显示该主文件对应的 PDF。
 - All Documents、Starred 与 Templates 共用主页标签，点击只切换主页视图；New Tab 页提供新建、打开、模板、Quick Open 与最近文档。
 - 文档标签可拖动排序和关闭；未显式新建标签时，打开文稿或文件夹会在当前标签内切换；右键 Open in New Tab 可让同一文稿、文件夹或主页视图同时存在于多个标签，home 图标回到上次查看的主页视图。
 - 章节、引用标签、图表和表格导航，帮助定位长篇文稿与子文件。
 - LaTeX 语法高亮与内置 Completion：按 Tab 接受行内提示，Option–Esc 打开分类候选，支持分阶段环境补全、工程路径和数学参数跳转。
 - Templates 以卡片或列表显示每个模板的内容与日期，可在应用内新建、编辑、重命名和删除，点击即像普通文稿一样编辑，不显示 PDF 预览和编译按钮。
 - 首次打开新项目可自定义显示名称，已收录的项目直接打开，可在文档库或项目侧栏右键改名，磁盘文件名保持原样。
-- 编辑区左上角显示当前文件的 Main 或 Sub 身份及不含扩展名的文件名，侧栏模式切换使用滑动选中胶囊。
+- 点击编辑区左上角的文件名可在 Main、Sub、Others 之间切换角色，侧栏模式切换使用滑动选中胶囊。
 - 新建文档可分别填写文件名与项目名，并选择位置和模板，默认保存到 `~/Documents/QuillTeX`，并记住上次使用的文件夹；默认新建位置可在设置 → Library 中修改；模板选择 None 时创建空白文稿。
 - 在展开的文件夹中直接新建 TeX 或文件夹，名称在文件行内编辑，回车或点击侧栏空白处保存，留空使用默认名，右键可重命名或移到废纸篓。
 - 使用 XeLaTeX、pdfLaTeX 或 LuaLaTeX 本地编译，点击诊断跳转到对应源码。
@@ -31,7 +31,7 @@
 - PDF 顶部胶囊始终显示，并实时显示 `xelatex 1/2`、`bibtex 1/1` 等编译遍数；结束后简化为成功或 warning / error 数量。切换标签不会中断原工程的编译。
 - 可折叠的警告／错误列表与排版校对，帮助检查错误、溢出行和未解析引用。
 - 源码与 PDF 并排显示，支持手势缩放、Actual Size、适应宽度和实时缩放比例，以及 ⌘-点击双向定位。
-- TeX Project 是内置功能：按 Main、Sub、Others 管理工程关系；主文件与实际 `\input` 的 TeX 文件会自动获得 `% !TeX root = …` 注释，其他文件可拖动增删注释，已有主文件注释仍会被识别。
+- TeX Project 按 Main、Sub、Others 管理工程关系。可将文件拖到 Main，或右键选择 Set as Main File。切换后，同一项目的编译目标、PDF、Sub 和 Structure 更新为所选主文件对应的内容。
 - 重新打开工程时恢复上次的文件、编辑位置与 PDF 阅读状态，异常退出前的未保存编辑也会保留。
 - TeX 与 PDF 跟随外部保存自动刷新；存在未保存的 TeX 编辑时，可选择保留当前编辑或采用外部版本。
 - 设置以标签打开；侧栏第 2 页显示编译配置、自动构建与 Library 分类，以及应用版本。
@@ -39,7 +39,7 @@
 
 ## 安装
 
-从 [Releases](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.4) 下载 `QuillTeX-2.2.4.dmg`，打开后将 **QuillTeX.app** 拖入 **Applications**。`SHA256SUMS.txt` 提供安装包校验值。
+从 [Releases](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.3.0) 下载 `QuillTeX-2.3.0.dmg`，打开后将 **QuillTeX.app** 拖入 **Applications**。`SHA256SUMS.txt` 提供安装包校验值。
 
 当前版本使用 ad-hoc 签名，尚未经过 Apple 公证。
 
@@ -178,6 +178,12 @@ Folder 侧栏、文件与文件夹右键、文档标签和文档库文稿均可�
 移除顶栏同步按钮、Settings → Sync 设置页，以及文稿、文件夹和标签右键菜单中的同步操作；PDF 预览放大后可左右移动。本地文稿、PDF 与 SyncTeX 双向定位保持原样。
 
 [更新说明](docs/versions/2.2.4/README.md) · [下载 2.2.4](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.2.4)
+
+### 2.3.0 · 文件夹项目与主文件切换
+
+直接打开 TeX 文件时，以文件所在的文件夹为项目。打开文件夹时，先选择主文件。在同一个项目中切换主文件后，编译、PDF、Sub 和 Structure 随之更新，草稿与文稿库记录继续保留。可在编辑区左上角切换文件角色，或把 TeX 文件拖入主文件源码，插入 `\input` 并自动归入 Sub。修复移走最后一个子项后侧栏残留空行的问题，以及选择使用外部文件版本后应用可能卡住的问题。
+
+[更新说明](docs/versions/2.3.0/README.md) · [下载 2.3.0](https://github.com/YoungDrifter/QuillTeX/releases/tag/v2.3.0)
 
 ## 本地构建
 

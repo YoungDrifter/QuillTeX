@@ -97,11 +97,14 @@ struct SidebarFileOperationsTests {
         check(store.creationDirectory?.path == chapters.path, "the latest visibly opened folder receives new items")
         let folder = try store.createFolder(named: "new folder", in: store.creationDirectory!)
         check(folder.deletingLastPathComponent().path == chapters.path && fm.fileExists(atPath: folder.path), "new folders use the current target without choosing a location")
+        let oldMain = store.documents.first { $0.url == root }!
+        let textBeforeCreation = oldMain.text
         let fresh = try store.createTeXFile(named: "fresh", in: chapters)
         check(fresh.lastPathComponent == "fresh.tex" && store.activeDocument?.url == fresh, "file creation appends tex and opens the buffer")
-        check(disk(fresh).hasPrefix("% !TeX root = ../main.tex\n"), "new subfiles always start with the current root comment")
-        let oldMain = store.documents.first { $0.url == root }!
-        check(oldMain.text.contains("\\input{chapters/fresh.tex}"), "new subfiles retain the existing input-link workflow")
+        check(disk(fresh).isEmpty && oldMain.text == textBeforeCreation, "new TeX files start blank and unlinked")
+        store.openSource(root)
+        try store.insertSubfile(fresh, at: oldMain.text.utf16.count)
+        check(oldMain.text.contains("\\input{chapters/fresh.tex}\n\\end{document}"), "a drop beyond the body inserts before the end of the document")
         let beforeDuplicate = disk(fresh)
         do { try store.createTeXFile(named: "fresh.tex", in: chapters); fatalError("duplicate overwritten") }
         catch { check(disk(fresh) == beforeDuplicate, "duplicate creation leaves the existing file unchanged") }
@@ -116,7 +119,9 @@ struct SidebarFileOperationsTests {
         check(store.sidebarChildren(of: virtualParent).contains { $0.id == pendingName.placeholderID }, "the naming placeholder appears in its target folder")
         store.updateSidebarName(".tex", id: pendingName.id)
         check(store.commitSidebarNameEdit() && fm.fileExists(atPath: defaultFile.path), "an empty file stem accepts the default name")
-        check(disk(defaultFile).hasPrefix("% !TeX root = ../main.tex"), "default-named files retain the correct main-file comment")
+        check(disk(defaultFile).isEmpty, "default-named files also start blank")
+        store.openSource(root)
+        try store.insertSubfile(defaultFile, at: oldMain.text.utf16.count)
         store.beginSidebarCreation(folder: false, in: chapters)
         let nextName = store.sidebarNameEdit!
         check(nextName.defaultName != pendingName.defaultName, "new placeholders choose an unused numbered default name")
@@ -139,7 +144,7 @@ struct SidebarFileOperationsTests {
         let diskBody = disk(root)
         do { try store.selectMainFile(fresh); fatalError("main file changed") }
         catch { check(store.root == root, "a nested subfile cannot become the main file") }
-        check(disk(fresh).hasPrefix("% !TeX root = ../main.tex"), "rejected nested main changes do not rewrite root comments")
+        check(disk(fresh) == beforeDuplicate, "rejected nested main changes leave the new file intact")
         check(oldMain.isDirty && oldMain.text.contains("Unsaved body") && !disk(root).contains("Unsaved body"), "main-file locking preserves unsaved body text")
         check(disk(root).contains("Body") && diskBody.contains("Body"), "saved body text remains unchanged")
         do { try store.selectMainFile(stale); fatalError("sibling became the main file") }

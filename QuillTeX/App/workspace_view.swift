@@ -218,19 +218,8 @@ private struct EditorPane: View {
     private var editorHeader: some View {
         HStack(spacing: 8) {
             if let document = store.activeDocument, !store.isEditingTemplate {
-                let role = document.url == store.root ? "Main" : "Sub"
-                (Text(role + ": ").foregroundColor(Palette.secondaryInk) + Text(document.url.deletingPathExtension().lastPathComponent))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Palette.primaryInk)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .quillFloatingCapsule()
-                    .quillHelp(document.url.lastPathComponent)
-                    .contextMenu {
-                        Button("Rename") { store.requestRenameFile(document.url) }
-                    }
+                EditorFileRoleControl(store: store, url: document.url)
+                    .id(document.id)
             }
             Spacer(minLength: 8)
             if let document = store.activeDocument { EditorStatusCapsule(document: document) }
@@ -250,6 +239,73 @@ private struct EditorPane: View {
             Text("⌘O").font(.caption).foregroundStyle(.tertiary)
             Spacer()
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Palette.controlSurface)
+    }
+}
+
+private struct EditorFileRoleControl: View {
+    @ObservedObject var store: ProjectStore
+    let url: URL
+    @State private var showingRoles = false
+
+    var body: some View {
+        let current = store.texFileRole(for: url)
+        let name = url.deletingPathExtension().lastPathComponent
+        Button { showingRoles.toggle() } label: {
+            HStack(spacing: 6) {
+                (Text(current.rawValue + ": ").foregroundColor(Palette.secondaryInk) + Text(name))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(Palette.secondaryInk)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Palette.primaryInk)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(ChromeButtonStyle())
+        .modifier(ChromeHoverFeedback())
+        .quillFloatingCapsule()
+        .accessibilityLabel("File Role")
+        .accessibilityValue("\(name), \(current.rawValue)")
+        .quillHelp("Change file role")
+        .contextMenu { Button("Rename") { store.requestRenameFile(url) } }
+        .popover(isPresented: $showingRoles, arrowEdge: .bottom) {
+            VStack(spacing: 2) {
+                ForEach(ProjectStore.TeXFileRole.allCases, id: \.self) { role in
+                    let restriction = store.texFileRoleChangeRestriction(for: url, to: role)
+                    Button {
+                        showingRoles = false
+                        guard role != current else { return }
+                        DispatchQueue.main.async {
+                            do { try store.setTeXFile(url, role: role) }
+                            catch { store.showError("Could Not Change File Role", error.localizedDescription) }
+                        }
+                    } label: {
+                        HStack {
+                            Text(role.rawValue)
+                            Spacer(minLength: 8)
+                            if role == current {
+                                Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+                            }
+                        }
+                        .font(.system(size: 13))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(QuillRowButtonStyle(selected: role == current))
+                    .accessibilityAddTraits(role == current ? .isSelected : [])
+                    .accessibilityHint(restriction ?? "")
+                    .disabled(restriction != nil)
+                    .quillHelp(restriction ?? "")
+                }
+            }
+            .frame(width: 144)
+            .quillPopoverContent(padding: 8)
+        }
     }
 }
 

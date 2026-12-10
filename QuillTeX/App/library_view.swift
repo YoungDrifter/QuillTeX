@@ -382,7 +382,7 @@ enum LibraryPDFExporter {
                 continue
             }
             do {
-                let destination = availableDestination(named: entry.displayName + ".pdf", in: directory)
+                let destination = availableDestination(named: pdf.lastPathComponent, in: directory)
                 try FileManager.default.copyItem(at: pdf, to: destination)
                 exported += 1
             } catch {
@@ -390,18 +390,6 @@ enum LibraryPDFExporter {
             }
         }
         report(exported: exported, missing: missing, failed: failed)
-    }
-
-    /// Export one compiled PDF, used by a document tab's context menu.
-    static func export(pdf: URL, displayName: String) {
-        guard let directory = chooseExportDirectory() else { return }
-        do {
-            let destination = availableDestination(named: displayName + ".pdf", in: directory)
-            try FileManager.default.copyItem(at: pdf, to: destination)
-            report(exported: 1, missing: [], failed: [])
-        } catch {
-            report(exported: 0, missing: [], failed: ["\(displayName): \(error.localizedDescription)"])
-        }
     }
 
     private static func chooseExportDirectory() -> URL? {
@@ -421,7 +409,7 @@ enum LibraryPDFExporter {
         var destination = directory.appendingPathComponent(name)
         var suffix = 2
         while FileManager.default.fileExists(atPath: destination.path) {
-            destination = directory.appendingPathComponent("\(base) \(suffix).\(ext)")
+            destination = directory.appendingPathComponent("\(base)_\(suffix).\(ext)")
             suffix += 1
         }
         return destination
@@ -454,12 +442,13 @@ struct LibraryDocumentThumbnail: View {
     let entry: LibraryEntry
     let size: CGSize
     var cornerRadius: CGFloat = 7
+    var pdfVersion: Int = 0
 
-    @State private var image: NSImage?
     @State private var outputDirectory = "."
+    @State private var thumbnail: (revision: String, image: NSImage?)?
 
     private var revision: String {
-        "\(entry.path)#\(entry.updatedAt?.timeIntervalSince1970 ?? 0)"
+        "\(entry.path)#\(entry.updatedAt?.timeIntervalSince1970 ?? 0)#\(outputDirectory)#\(pdfVersion)"
     }
 
     private var shape: RoundedRectangle {
@@ -469,7 +458,7 @@ struct LibraryDocumentThumbnail: View {
     var body: some View {
         ZStack {
             shape.fill(Color.white)
-            if let image {
+            if let thumbnail, thumbnail.revision == revision, let image = thumbnail.image {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
@@ -484,13 +473,14 @@ struct LibraryDocumentThumbnail: View {
         }
         .frame(width: size.width, height: size.height)
         .clipShape(shape)
-        .task(id: "\(revision)#\(outputDirectory)") {
-            image = nil
-            image = await LibraryThumbnailStore.shared.thumbnail(
+        .task(id: revision) { [revision, outputDirectory] in
+            let image = await LibraryThumbnailStore.shared.thumbnail(
                 for: entry, size: NSSize(width: size.width * 2, height: size.height * 2),
                 outputDirectory: outputDirectory)
+            guard !Task.isCancelled else { return }
+            thumbnail = (revision, image)
         }
-        .onAppear { outputDirectory = BuildSettings.shared.outputDirectory }
+        .onReceive(BuildSettings.shared.$outputDirectory) { outputDirectory = $0 }
     }
 }
 
@@ -1300,11 +1290,12 @@ private struct LibraryFolderBranch: View {
     }
     private var isExpanded: Bool { expandedFolders.contains(key) }
     private var hasChildren: Bool { !entries.isEmpty || !childFolders.isEmpty }
+    private var showsChildren: Bool { isExpanded && hasChildren }
 
     var body: some View {
         VStack(alignment: .leading, spacing: LibraryLook.sidebarRowSpacing) {
             row
-            if contentPresent {
+            if contentPresent && hasChildren {
                 VStack(alignment: .leading, spacing: LibraryLook.sidebarRowSpacing) {
                     // Subfolders come first, then the documents filed directly
                     // inside this folder, matching the order of the row list.
@@ -1341,8 +1332,8 @@ private struct LibraryFolderBranch: View {
                 }
             }
         }
-        .onAppear { if isExpanded != contentPresent { sync(animated: false) } }
-        .onChange(of: isExpanded) { _, _ in sync(animated: true) }
+        .onAppear { if showsChildren != contentPresent { sync(animated: false) } }
+        .onChange(of: showsChildren) { _, _ in sync(animated: true) }
         .onDisappear { closeWork?.cancel() }
     }
 
@@ -1356,7 +1347,11 @@ private struct LibraryFolderBranch: View {
         syncGeneration &+= 1
         let generation = syncGeneration
         let animate = animated && !reduceMotion
-        if isExpanded && hasChildren {
+        if !hasChildren {
+            contentPresent = false
+            contentOpen = false
+            naturalHeight = 0
+        } else if showsChildren {
             if contentPresent {
                 withAnimation(animate ? ChromeMotion.transition : nil) { contentOpen = true }
             } else {
@@ -1364,14 +1359,14 @@ private struct LibraryFolderBranch: View {
                 contentOpen = false
                 naturalHeight = 0
                 DispatchQueue.main.async {
-                    guard generation == syncGeneration, isExpanded, contentPresent else { return }
+                    guard generation == syncGeneration, showsChildren, contentPresent else { return }
                     withAnimation(animate ? ChromeMotion.transition : nil) { contentOpen = true }
                 }
             }
         } else if contentPresent {
             withAnimation(animate ? ChromeMotion.transition : nil) { contentOpen = false }
             let work = DispatchWorkItem {
-                guard generation == syncGeneration, !isExpanded else { return }
+                guard generation == syncGeneration, !showsChildren else { return }
                 contentPresent = false
             }
             closeWork = work

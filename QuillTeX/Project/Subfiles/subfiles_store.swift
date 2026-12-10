@@ -7,8 +7,11 @@ extension ProjectStore {
         case other = "Others"
     }
 
-    private var relatedTeXFiles: [URL] {
+    private func relatedTeXFiles(included: Set<URL> = []) -> [URL] {
         var files = Set(index.texFiles.map(\.standardizedFileURL) + documents.map { $0.url.standardizedFileURL })
+        if let directory {
+            files.formUnion(included.subtracting(files).filter { ProjectIndexer.isWithin($0, directory: directory) })
+        }
         if let root { files.insert(root.standardizedFileURL) }
         return files.filter { $0.pathExtension.lowercased() == "tex" }
             .sorted { relativePath($0).localizedStandardCompare(relativePath($1)) == .orderedAscending }
@@ -25,14 +28,36 @@ extension ProjectStore {
                    relativeTo: url.deletingLastPathComponent()).standardizedFileURL
     }
 
+    func texFileRole(for url: URL) -> TeXFileRole {
+        texFileRole(for: url.standardizedFileURL, included: indexedSourceURLs)
+    }
+
+    private func texFileRole(for url: URL, included: Set<URL>) -> TeXFileRole {
+        guard let root else { return .other }
+        if url == root { return .main }
+        if included.contains(url) || declaredRoot(for: url) == root { return .sub }
+        return .other
+    }
+
     var mainTeXFiles: [URL] { root.map { [$0] } ?? [] }
     var subTeXFiles: [URL] {
-        guard let root else { return [] }
-        return relatedTeXFiles.filter { $0 != root && declaredRoot(for: $0) == root }
+        let included = indexedSourceURLs
+        return relatedTeXFiles(included: included).filter { texFileRole(for: $0, included: included) == .sub }
     }
     var otherTeXFiles: [URL] {
         let main = Set(mainTeXFiles), sub = Set(subTeXFiles)
-        return relatedTeXFiles.filter { !main.contains($0) && !sub.contains($0) }
+        return relatedTeXFiles().filter { !main.contains($0) && !sub.contains($0) }
+    }
+
+    func texFileRoleChangeRestriction(for url: URL, to role: TeXFileRole) -> String? {
+        let url = url.standardizedFileURL
+        if url == root, role != .main {
+            return "Choose another file as Main first."
+        }
+        if role == .other, indexedSourceURLs.contains(url) {
+            return "Remove the LaTeX command that includes this file before moving it to Others."
+        }
+        return nil
     }
 
     static func removingRootDirectives(from text: String) -> String {
@@ -57,12 +82,10 @@ extension ProjectStore {
             throw ProjectError.message("Choose an existing TeX file in this project.")
         }
         if role == .main {
-            guard url != root else { return false }
-            openProject(url, explicitRoot: true)
-            return self.root == url
+            return try switchMainFile(to: url)
         }
-        guard url != root else {
-            throw ProjectError.message("Choose another file as Main before moving the current Main file.")
+        if let restriction = texFileRoleChangeRestriction(for: url, to: role) {
+            throw ProjectError.message(restriction)
         }
         let document: SourceDocument
         if let existing = documents.first(where: { $0.url == url }) { document = existing }
